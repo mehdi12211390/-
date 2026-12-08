@@ -41,11 +41,11 @@ def load_or_setup_config():
         "ADMINS": admins,
         "CARD_NUMBER": "تنظیم نشده (از تنظیمات مالی وارد کنید)",
         "SUPPORT_ID": "@Support",
-        "START_TEXT": "سلام {name} عزیز 👋\nبه ربات پنل ساز خودکار خوش آمدید.",
-        "HELP_TEXT": "📚 <b>راهنمای استفاده از ربات:</b>\n\n1. ابتدا از بخش کیف پول حساب خود را شارژ کنید.\n2. وارد بخش خرید پنل شوید و پلن دلخواه را انتخاب کنید.\n3. نام کاربری دلخواه خود را وارد کرده و آنی پنل را تحویل بگیرید.",
+        "START_TEXT": "سلام و درود\nشما میتوانید با خرید پنل خود یک نمایندگی فروش برای خود داشته باشید 🎭🎉\n\nهمین الان اشتراکتون رو با کف قیمت خریداری کنید",
+        "HELP_TEXT": "🧩 <b>راهنمای استفاده از ربات:</b>\n\n1. ابتدا از بخش «💸 شارژ حساب» کیف پول خود را شارژ کنید.\n2. وارد بخش «🛍 خرید پنل نمایندگی» شوید و پلن دلخواه را انتخاب کنید.\n3. نام کاربری دلخواه خود را وارد کرده و آنی پنل اختصاصی را تحویل بگیرید.",
         "CHANNEL_ID": "",
         "REF_BONUS": 5000,
-        "TEST_ENABLED": False,
+        "TEST_ENABLED": True,
         "TEST_PANEL_ID": 0,
         "TEST_HOURS": 24,
         "TEST_VOLUME_GB": 1,
@@ -243,13 +243,14 @@ async def check_sub(user_id):
 def main_menu(user_id):
     cfg = config.get_cfg()
     kb = [
-        [KeyboardButton(text="🛒 خرید پنل / سرویس"), KeyboardButton(text="🧪 دریافت پنل تست")],
-        [KeyboardButton(text="📦 سرویس‌های من"), KeyboardButton(text="💰 کیف پول و شارژ")],
-        [KeyboardButton(text="👥 زیرمجموعه‌گیری"), KeyboardButton(text="📚 بخش راهنما")],
-        [KeyboardButton(text="👤 حساب کاربری"), KeyboardButton(text="📞 پشتیبانی")]
+        [KeyboardButton(text="🛍 خرید پنل نمایندگی"), KeyboardButton(text="📊 مدیریت پنل")],
+        [KeyboardButton(text="💸 شارژ حساب"), KeyboardButton(text="💰 تعرفه ها")],
+        [KeyboardButton(text="☎️ پشتیبانی"), KeyboardButton(text="👤 حساب کاربری")],
+        [KeyboardButton(text="🧩 راهنما"), KeyboardButton(text="👥 زیرمجموعه‌گیری")],
+        [KeyboardButton(text="🧪 دریافت پنل تست")]
     ]
     if user_id in cfg["ADMINS"]:
-        kb.append([KeyboardButton(text="⚙️ پنل مدیریت (ادمین)")])
+        kb.append([KeyboardButton(text="⚙️ مدیریت ربات")])
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
 def admin_reply_menu():
@@ -257,7 +258,7 @@ def admin_reply_menu():
         [KeyboardButton(text="🖥 مدیریت پنل‌ها و پلن‌ها")],
         [KeyboardButton(text="🧪 تنظیمات تست"), KeyboardButton(text="💳 تنظیمات مالی")],
         [KeyboardButton(text="👥 تنظیمات زیرمجموعه‌گیری"), KeyboardButton(text="📢 تنظیمات کانال")],
-        [KeyboardButton(text="📜 تنظیمات متن"), KeyboardButton(text="📚 ویرایش بخش راهنما")],
+        [KeyboardButton(text="📜 تنظیمات متن"), KeyboardButton(text="📚 بخش راهنما")],
         [KeyboardButton(text="📨 ارسال پیام"), KeyboardButton(text="👮‍♂️ بخش ادمین‌ها")],
         [KeyboardButton(text="👤 مدیریت کاربران و آمار"), KeyboardButton(text="🔙 بازگشت به منوی اصلی")]
     ]
@@ -328,15 +329,17 @@ async def recheck_join(call: CallbackQuery):
 @dp.message(F.text == "🔙 بازگشت به منوی اصلی")
 async def back_main_menu(message: Message, state: FSMContext):
     await state.clear()
-    await message.answer("🏠 منوی اصلی:", reply_markup=main_menu(message.from_user.id))
+    cfg = config.get_cfg()
+    welcome = cfg.get("START_TEXT", "سلام {name} عزیز 👋").replace("{name}", message.from_user.first_name)
+    await message.answer(welcome, reply_markup=main_menu(message.from_user.id))
 
-@dp.message(F.text == "⚙️ پنل مدیریت (ادمین)")
+@dp.message(F.text == "⚙️ مدیریت ربات")
 async def open_admin_panel(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     await state.clear()
     await message.answer("🛠 <b>بخش مدیریت کل ربات:</b>", reply_markup=admin_reply_menu())
 
-# --- 1. مدیریت پنل‌ها و پلن‌ها ---
+# --- مدیریت پنل‌ها و پلن‌ها ---
 @dp.message(F.text == "🖥 مدیریت پنل‌ها و پلن‌ها")
 async def panels_plans_hub(message: Message):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
@@ -506,7 +509,7 @@ async def delete_plan(call: CallbackQuery):
     await call.answer("✅ پلن حذف شد.")
     await list_plans(call)
 
-# --- 2. تنظیمات تست ---
+# --- تنظیمات تست ---
 @dp.message(F.text == "🧪 تنظیمات تست")
 async def test_settings_menu(message: Message):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
@@ -602,7 +605,7 @@ async def save_test_ulimit(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ محدودیت یوزر تست ذخیره شد.", reply_markup=admin_reply_menu())
 
-# --- 3. سایر بخش‌های پنل مدیریت (تصویر) ---
+# --- سایر بخش‌های پنل مدیریت ---
 @dp.message(F.text == "💳 تنظیمات مالی")
 async def fin_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
@@ -652,7 +655,7 @@ async def save_ch_id(message: Message, state: FSMContext):
 @dp.message(F.text == "📜 تنظیمات متن")
 async def text_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    await message.answer("متن خوش‌آمدگویی استارت را ارسال کنید (می‌توانید از <code>{name}</code> برای نام کاربر استفاده کنید):")
+    await message.answer("متن خوش‌آمدگویی استارت را ارسال کنید:")
     await state.set_state(AdminSettingsState.start_text)
 
 @dp.message(AdminSettingsState.start_text)
@@ -663,10 +666,10 @@ async def save_start_txt(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ متن خوش‌آمدگویی ذخیره شد.", reply_markup=admin_reply_menu())
 
-@dp.message(F.text == "📚 ویرایش بخش راهنما")
+@dp.message(F.text == "📚 بخش راهنما")
 async def edit_help_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    await message.answer("متن جدید «📚 بخش راهنما» را ارسال کنید:")
+    await message.answer("متن جدید «🧩 راهنما» را ارسال کنید:")
     await state.set_state(AdminSettingsState.help_text)
 
 @dp.message(AdminSettingsState.help_text)
@@ -675,7 +678,7 @@ async def save_help_txt(message: Message, state: FSMContext):
     cfg["HELP_TEXT"] = message.text
     config.save_cfg(cfg)
     await state.clear()
-    await message.answer("✅ متن بخش راهنما ذخیره شد.", reply_markup=admin_reply_menu())
+    await message.answer("✅ متن راهنما ذخیره شد.", reply_markup=admin_reply_menu())
 
 @dp.message(F.text == "👮‍♂️ بخش ادمین‌ها")
 async def admins_manage(message: Message):
@@ -786,8 +789,8 @@ async def set_target_bal(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ موجودی کاربر تغییر کرد.", reply_markup=admin_reply_menu())
 
-# --- 4. خرید پنل با انتخاب یوزرنیم دلخواه یا تصادفی ---
-@dp.message(F.text == "🛒 خرید پنل / سرویس")
+# --- منوی اصلی مشتریان (مطابق تصویر) ---
+@dp.message(F.text == "🛍 خرید پنل نمایندگی")
 async def buy_service(message: Message):
     if not await check_sub(message.from_user.id): return
     async with aiosqlite.connect(DB_NAME) as db:
@@ -796,7 +799,25 @@ async def buy_service(message: Message):
         await message.answer("در حال حاضر پلنی برای فروش موجود نیست.")
         return
     buttons = [[InlineKeyboardButton(text=f"{p[1]} | {p[2]:,} تومان", callback_data=f"buyplan_{p[0]}")] for p in plans]
-    await message.answer("🛍 <b>لیست پلن‌های موجود:</b>\nجهت مشاهده جزئیات و خرید روی پلن کلیک کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await message.answer("🛍 <b>لیست پلن‌های نمایندگی:</b>\nجهت مشاهده جزئیات و خرید روی پلن کلیک کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+@dp.message(F.text == "💰 تعرفه ها")
+async def show_tariffs(message: Message):
+    if not await check_sub(message.from_user.id): return
+    async with aiosqlite.connect(DB_NAME) as db:
+        plans = await (await db.execute("SELECT title, price, days, volume_gb, user_limit FROM plans")).fetchall()
+    if not plans:
+        await message.answer("هنوز تعرفه‌ای ثبت نشده است.")
+        return
+    txt = "💰 <b>لیست تعرفه‌ها و مشخصات پنل‌های نمایندگی:</b>\n\n"
+    for p in plans:
+        txt += (
+            f"🔹 <b>{p[0]}</b>\n"
+            f"💳 قیمت: <b>{p[1]:,} تومان</b>\n"
+            f"⏳ زمان: {fmt_val(p[2], 'روز')} | 📊 حجم: {fmt_val(p[3], 'گیگ')} | 👥 یوزر: {fmt_val(p[4], 'کاربر')}\n"
+            f"〰️〰️〰️〰️〰️\n"
+        )
+    await message.answer(txt)
 
 @dp.callback_query(F.data.startswith("buyplan_"))
 async def confirm_buy_plan(call: CallbackQuery):
@@ -807,7 +828,7 @@ async def confirm_buy_plan(call: CallbackQuery):
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (call.from_user.id,))).fetchone()
     if not plan: return
     text = (
-        f"📦 <b>مشخصات سرویس انتخابی:</b>\n\n"
+        f"📦 <b>مشخصات پنل انتخابی:</b>\n\n"
         f"🔹 نام پلن: <b>{plan[0]}</b>\n"
         f"⏳ تایم پنل: <b>{fmt_val(plan[2], 'روز')}</b>\n"
         f"📊 حجم پنل: <b>{fmt_val(plan[3], 'گیگابایت')}</b>\n"
@@ -830,7 +851,7 @@ async def ask_custom_uname(call: CallbackQuery, state: FSMContext):
         plan = await (await db.execute("SELECT price FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (call.from_user.id,))).fetchone()
     if user[0] < plan[0]:
-        await call.answer("❌ موجودی کیف پول شما کافی نیست!", show_alert=True)
+        await call.answer("❌ موجودی حساب شما کافی نیست! ابتدا حساب را شارژ کنید.", show_alert=True)
         return
     await call.answer()
     await state.update_data(plan_id=plan_id)
@@ -863,7 +884,7 @@ async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_
             await msg_obj.answer("❌ پنل متصل به این پلن یافت نشد!")
             return
         if user[0] < plan[1]:
-            await msg_obj.answer("❌ موجودی کیف پول شما کافی نیست! ابتدا حساب خود را شارژ کنید.")
+            await msg_obj.answer("❌ موجودی حساب شما کافی نیست! ابتدا از بخش «💸 شارژ حساب» اقدام کنید.")
             return
 
         wait_txt = "⏳ <b>در حال ساخت پنل اختصاصی شما در سرور... لطفاً صبر کنید.</b>"
@@ -896,13 +917,12 @@ async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_
             await bot.send_message(admin, f"🔔 <b>فروش موفق!</b>\n👤 خریدار: <code>{user_id}</code>\n{order_details}")
         except Exception: pass
 
-# --- 5. دریافت پنل تست رایگان ---
 @dp.message(F.text == "🧪 دریافت پنل تست")
 async def get_test_panel(message: Message, state: FSMContext):
     if not await check_sub(message.from_user.id): return
     cfg = config.get_cfg()
     if not cfg.get("TEST_ENABLED") or cfg.get("TEST_PANEL_ID", 0) == 0:
-        await message.answer("⚠️ در حال حاضر بخش دریافت پنل تست غیرفعال است.")
+        await message.answer("⚠️ در حال حاضر بخش دریافت پنل تست غیرفعال است یا پنلی برای تست تنظیم نشده.")
         return
 
     async with aiosqlite.connect(DB_NAME) as db:
@@ -975,8 +995,7 @@ async def execute_test_creation(msg_obj, user_id, custom_username, is_edit=False
         f"🔑 رمز عبور: <code>{res['password']}</code>"
     )
 
-# --- 6. بخش‌های کاربری (کیف پول، زیرمجموعه‌گیری، راهنما و...) ---
-@dp.message(F.text == "💰 کیف پول و شارژ")
+@dp.message(F.text == "💸 شارژ حساب")
 async def wallet_menu(message: Message):
     async with aiosqlite.connect(DB_NAME) as db:
         row = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
@@ -986,7 +1005,7 @@ async def wallet_menu(message: Message):
 @dp.callback_query(F.data == "deposit_card")
 async def deposit_start(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    await call.message.edit_text("مبلغ مورد نظر برای افزایش موجودی را به <b>تومان</b> وارد کنید:")
+    await call.message.edit_text("مبلغ مورد نظر برای شارژ حساب را به <b>تومان</b> وارد کنید:")
     await state.set_state(DepositState.amount)
 
 @dp.message(DepositState.amount)
@@ -1053,21 +1072,21 @@ async def referral_info(message: Message):
         f"🔗 لینک دعوت اختصاصی شما:\n<code>{link}</code>"
     )
 
-@dp.message(F.text == "📚 بخش راهنما")
+@dp.message(F.text == "🧩 راهنما")
 async def show_help(message: Message):
     cfg = config.get_cfg()
     await message.answer(cfg.get("HELP_TEXT", "راهنمایی تنظیم نشده است."))
 
-@dp.message(F.text == "📦 سرویس‌های من")
+@dp.message(F.text == "📊 مدیریت پنل")
 async def my_services(message: Message):
     async with aiosqlite.connect(DB_NAME) as db:
-        orders = await (await db.execute("SELECT details, created_at FROM orders WHERE user_id = ?", (message.from_user.id,))).fetchall()
+        orders = await (await db.execute("SELECT id, details, created_at FROM orders WHERE user_id = ?", (message.from_user.id,))).fetchall()
     if not orders:
-        await message.answer("شما هنوز سرویسی خریداری نکرده‌اید.")
+        await message.answer("📊 شما هنوز پنل نمایندگی خریداری نکرده‌اید.")
         return
-    text = "📦 <b>سرویس‌های خریداری شده شما:</b>\n\n"
+    text = "📊 <b>لیست پنل‌های نمایندگی شما:</b>\n\n"
     for o in orders:
-        text += f"{o[0]}\n📅 تاریخ خرید: {o[1]}\n〰️〰️〰️〰️〰️\n"
+        text += f"🆔 کد سفارش: #{o[0]}\n{o[1]}\n📅 تاریخ فعال‌سازی: {o[2]}\n〰️〰️〰️〰️〰️\n"
     await message.answer(text)
 
 @dp.message(F.text == "👤 حساب کاربری")
@@ -1076,7 +1095,7 @@ async def user_profile(message: Message):
         row = await (await db.execute("SELECT balance, joined_at FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
     await message.answer(f"👤 <b>اطلاعات حساب کاربری:</b>\n\n🆔 آیدی عددی: <code>{message.from_user.id}</code>\n💰 موجودی کیف پول: <b>{row[0]:,} تومان</b>\n📅 تاریخ عضویت: {row[1]}")
 
-@dp.message(F.text == "📞 پشتیبانی")
+@dp.message(F.text == "☎️ پشتیبانی")
 async def support_info(message: Message):
     await message.answer(f"جهت ارتباط با پشتیبانی به آیدی زیر پیام دهید:\n{config.get_cfg().get('SUPPORT_ID', '@Support')}")
 
@@ -1109,4 +1128,4 @@ EOF
 systemctl daemon-reload
 systemctl enable panel_shop_bot
 systemctl restart panel_shop_bot
-echo "🎉 ربات با تمام امکانات جدید آپدیت و اجرا شد!"
+echo "🎉 ربات با منوهای جدید آپدیت و اجرا شد!"
