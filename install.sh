@@ -1,6 +1,5 @@
 #!/bin/bash
 systemctl stop panel_shop_bot 2>/dev/null
-rm -rf /root/panel_shop_bot
 
 apt update && apt install python3 python3-pip -y
 pip3 install -U aiogram aiosqlite --break-system-packages
@@ -66,9 +65,18 @@ async def init_db():
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, balance INTEGER DEFAULT 0, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         await db.execute("CREATE TABLE IF NOT EXISTS panels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, panel_type TEXT, url TEXT, username TEXT, password TEXT)")
-        await db.execute("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER, limit_info TEXT)")
+        await db.execute("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER DEFAULT 0, volume_gb INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0)")
         await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending')")
         await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        
+        # آپدیت خودکار ستون‌های جدول plans در صورت ارتقا از نسخه قبلی
+        cursor = await db.execute("PRAGMA table_info(plans)")
+        cols = [row[1] for row in await cursor.fetchall()]
+        if "volume_gb" not in cols:
+            await db.execute("ALTER TABLE plans ADD COLUMN volume_gb INTEGER DEFAULT 0")
+        if "user_limit" not in cols:
+            await db.execute("ALTER TABLE plans ADD COLUMN user_limit INTEGER DEFAULT 0")
+            
         await db.commit()
 EOF
 
@@ -89,22 +97,37 @@ bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseM
 dp = Dispatcher()
 
 class AddPanelState(StatesGroup):
-    name, panel_type, url, username, password = State(), State(), State(), State(), State()
+    name = State()
+    panel_type = State()
+    url = State()
+    username = State()
+    password = State()
 
 class AddPlanState(StatesGroup):
-    panel_id, title, price, days, limit_info = State(), State(), State(), State(), State()
+    panel_id = State()
+    title = State()
+    price = State()
+    days = State()
+    volume_gb = State()
+    user_limit = State()
 
 class DepositState(StatesGroup):
-    amount, receipt = State(), State()
+    amount = State()
+    receipt = State()
 
 class UserManageState(StatesGroup):
-    user_id, balance_change = State(), State()
+    user_id = State()
+    balance_change = State()
 
 class BroadcastState(StatesGroup):
     message = State()
 
 class SettingsState(StatesGroup):
-    card_info, support_id = State(), State()
+    card_info = State()
+    support_id = State()
+
+def fmt_val(val, unit=""):
+    return "نامحدود ♾" if int(val) == 0 else f"{val} {unit}".strip()
 
 def main_menu(user_id):
     kb = [
@@ -147,6 +170,7 @@ async def open_admin_panel(message: Message, state: FSMContext):
 @dp.callback_query(F.data == "admin_settings")
 async def set_card_start(call: CallbackQuery, state: FSMContext):
     if call.from_user.id not in config.ADMINS: return
+    await call.answer()
     await call.message.edit_text("شماره کارت و نام صاحب حساب را در یک خط ارسال کنید:\nمثال: <code>6037997700000000 - علی رضایی</code>")
     await state.set_state(SettingsState.card_info)
 
@@ -173,6 +197,7 @@ async def set_support_done(message: Message, state: FSMContext):
 @dp.callback_query(F.data == "admin_add_panel")
 async def start_add_panel(call: CallbackQuery, state: FSMContext):
     if call.from_user.id not in config.ADMINS: return
+    await call.answer()
     await call.message.edit_text("1️⃣ یک <b>نام دلخواه</b> برای این پنل وارد کنید (مثلاً: سرور آلمان ۱):")
     await state.set_state(AddPanelState.name)
 
@@ -188,8 +213,9 @@ async def panel_name_step(message: Message, state: FSMContext):
     await message.answer("2️⃣ نوع پنل را انتخاب کنید:", reply_markup=kb)
     await state.set_state(AddPanelState.panel_type)
 
-@dp.callback_query(F.data.startswith("ptype_"), AddPanelState.panel_type)
+@dp.callback_query(F.data.startswith("ptype_"))
 async def panel_type_step(call: CallbackQuery, state: FSMContext):
+    await call.answer()
     await state.update_data(panel_type=call.data.split("_")[1])
     await call.message.edit_text("3️⃣ <b>آدرس کامل پنل (URL)</b> را همراه با پورت ارسال کنید:\nمثال: <code>https://sub.domain.com:2053</code>")
     await state.set_state(AddPanelState.url)
@@ -214,19 +240,20 @@ async def panel_pass_step(message: Message, state: FSMContext):
         await db.execute("INSERT INTO panels (name, panel_type, url, username, password) VALUES (?, ?, ?, ?, ?)", (pname, ptype, purl, data["username"], message.text))
         await db.commit()
     await state.clear()
-    await message.answer(f"✅ <b>پنل جدید با موفقیت ثبت شد!</b>\n\n📌 نام: {pname}\n🔧 نوع: {ptype}\n🌐 آدرس: <code>{purl}</code>", reply_markup=admin_menu())
+    await message.answer(f"✅ <b>پنل جدید با موفقیت ثبت شد!</b>\n\n📌 نام: {pname}\n🔧 نوع: {ptype}\n🌐 آدرس: <code>{purl}</code>\n👤 یوزرنیم: <code>{data['username']}</code>", reply_markup=admin_menu())
 
 @dp.callback_query(F.data == "admin_list_panels")
 async def list_panels(call: CallbackQuery):
     async with aiosqlite.connect(DB_NAME) as db:
-        rows = await (await db.execute("SELECT id, name, panel_type, url FROM panels")).fetchall()
+        rows = await (await db.execute("SELECT id, name, panel_type, url, username FROM panels")).fetchall()
     if not rows:
         await call.answer("هیچ پنلی ثبت نشده است!", show_alert=True)
         return
+    await call.answer()
     buttons = []
     text = "🖥 <b>لیست پنل‌های متصل به ربات:</b>\n\n"
     for r in rows:
-        text += f"🔹 <b>{r[1]}</b> ({r[2]}) - <code>{r[3]}</code>\n"
+        text += f"🔹 <b>{r[1]}</b> ({r[2]})\n🌐 <code>{r[3]}</code> | 👤 <code>{r[4]}</code>\n〰️〰️〰️\n"
         buttons.append([InlineKeyboardButton(text=f"❌ حذف پنل: {r[1]}", callback_data=f"delpanel_{r[0]}")])
     buttons.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_admin")])
     await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
@@ -239,6 +266,7 @@ async def delete_panel(call: CallbackQuery):
     await call.answer("✅ پنل حذف شد.")
     await list_panels(call)
 
+# --- افزودن پلن با بخش‌های مجزای تایم، حجم و محدودیت یوزر ---
 @dp.callback_query(F.data == "admin_add_plan")
 async def start_add_plan(call: CallbackQuery, state: FSMContext):
     async with aiosqlite.connect(DB_NAME) as db:
@@ -246,60 +274,99 @@ async def start_add_plan(call: CallbackQuery, state: FSMContext):
     if not panels:
         await call.answer("ابتدا باید حداقل یک پنل اضافه کنید!", show_alert=True)
         return
+    await call.answer()
     buttons = [[InlineKeyboardButton(text=p[1], callback_data=f"planpanel_{p[0]}")] for p in panels]
-    await call.message.edit_text("این پلن فروش به کدام پنل متصل شود؟", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await call.message.edit_text("1️⃣ این پلن فروش به کدام پنل متصل شود؟", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await state.set_state(AddPlanState.panel_id)
 
-@dp.callback_query(F.data.startswith("planpanel_"), AddPlanState.panel_id)
+@dp.callback_query(F.data.startswith("planpanel_"))
 async def plan_panel_step(call: CallbackQuery, state: FSMContext):
+    await call.answer()
     await state.update_data(panel_id=call.data.split("_")[1])
-    await call.message.edit_text("عنوان پلن را وارد کنید (مثلاً: پنل نمایندگی ۳۰ روزه - ۵۰ کاربر):")
+    await call.message.edit_text("2️⃣ <b>عنوان پلن</b> را وارد کنید (مثلاً: پنل نمایندگی اختصاصی آلمان):")
     await state.set_state(AddPlanState.title)
 
 @dp.message(AddPlanState.title)
 async def plan_title_step(message: Message, state: FSMContext):
     await state.update_data(title=message.text)
-    await message.answer("قیمت پلن را به <b>تومان</b> (فقط عدد) وارد کنید:")
+    await message.answer("3️⃣ <b>قیمت پلن</b> را به تومان (فقط عدد) وارد کنید:")
     await state.set_state(AddPlanState.price)
 
 @dp.message(AddPlanState.price)
 async def plan_price_step(message: Message, state: FSMContext):
     if not message.text.isdigit():
-        await message.answer("لطفاً فقط عدد وارد کنید:")
+        await message.answer("❌ لطفاً فقط عدد وارد کنید:")
         return
     await state.update_data(price=int(message.text))
-    await message.answer("مدت زمان اعتبار (به روز) را وارد کنید (مثلاً 30):")
+    await message.answer(
+        "4️⃣ <b>تایم پنل (مدت زمان به روز)</b> را وارد کنید:\n"
+        "💡 <i>نکته: عدد <code>0</code> به معنای <b>نامحدود</b> است.</i>"
+    )
     await state.set_state(AddPlanState.days)
 
 @dp.message(AddPlanState.days)
 async def plan_days_step(message: Message, state: FSMContext):
     if not message.text.isdigit():
-        await message.answer("لطفاً فقط عدد وارد کنید:")
+        await message.answer("❌ لطفاً فقط عدد وارد کنید (مثلاً 30 یا 0 برای نامحدود):")
         return
     await state.update_data(days=int(message.text))
-    await message.answer("محدودیت حجم یا تعداد کاربر را بنویسید (مثلاً: 100 گیگ یا 20 کاربر):")
-    await state.set_state(AddPlanState.limit_info)
+    await message.answer(
+        "5️⃣ <b>حجم پنل (به گیگابایت)</b> را وارد کنید:\n"
+        "💡 <i>نکته: عدد <code>0</code> به معنای <b>نامحدود</b> است.</i>"
+    )
+    await state.set_state(AddPlanState.volume_gb)
 
-@dp.message(AddPlanState.limit_info)
-async def plan_limit_step(message: Message, state: FSMContext):
+@dp.message(AddPlanState.volume_gb)
+async def plan_volume_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ لطفاً فقط عدد وارد کنید (مثلاً 100 یا 0 برای نامحدود):")
+        return
+    await state.update_data(volume_gb=int(message.text))
+    await message.answer(
+        "6️⃣ <b>محدودیت تعداد یوزر پنل</b> را وارد کنید:\n"
+        "💡 <i>نکته: عدد <code>0</code> به معنای <b>نامحدود</b> است.</i>"
+    )
+    await state.set_state(AddPlanState.user_limit)
+
+@dp.message(AddPlanState.user_limit)
+async def plan_user_limit_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ لطفاً فقط عدد وارد کنید (مثلاً 50 یا 0 برای نامحدود):")
+        return
     data = await state.get_data()
+    ulimit = int(message.text)
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("INSERT INTO plans (panel_id, title, price, days, limit_info) VALUES (?, ?, ?, ?, ?)", (data["panel_id"], data["title"], data["price"], data["days"], message.text))
+        await db.execute(
+            "INSERT INTO plans (panel_id, title, price, days, volume_gb, user_limit) VALUES (?, ?, ?, ?, ?, ?)",
+            (data["panel_id"], data["title"], data["price"], data["days"], data["volume_gb"], ulimit)
+        )
         await db.commit()
     await state.clear()
-    await message.answer("✅ پلن فروش جدید با موفقیت ایجاد شد!", reply_markup=admin_menu())
+    await message.answer(
+        f"✅ <b>پلن فروش جدید با موفقیت ایجاد شد!</b>\n\n"
+        f"📌 عنوان: {data['title']}\n"
+        f"💳 قیمت: {data['price']:,} تومان\n"
+        f"⏳ تایم پنل: {fmt_val(data['days'], 'روز')}\n"
+        f"📊 حجم پنل: {fmt_val(data['volume_gb'], 'گیگابایت')}\n"
+        f"👥 محدودیت یوزر: {fmt_val(ulimit, 'کاربر')}",
+        reply_markup=admin_menu()
+    )
 
 @dp.callback_query(F.data == "admin_list_plans")
 async def list_plans(call: CallbackQuery):
     async with aiosqlite.connect(DB_NAME) as db:
-        rows = await (await db.execute("SELECT id, title, price, days FROM plans")).fetchall()
+        rows = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM plans")).fetchall()
     if not rows:
         await call.answer("هیچ پلنی ثبت نشده است!", show_alert=True)
         return
+    await call.answer()
     buttons = []
     text = "📋 <b>لیست پلن‌های فروش:</b>\n\n"
     for r in rows:
-        text += f"🔹 <b>{r[1]}</b> - {r[2]:,} تومان ({r[3]} روز)\n"
+        text += (
+            f"🔹 <b>{r[1]}</b> ({r[2]:,} تومان)\n"
+            f"   ⏳ تایم: {fmt_val(r[3], 'روز')} | 📊 حجم: {fmt_val(r[4], 'گیگ')} | 👥 یوزر: {fmt_val(r[5], 'کاربر')}\n"
+        )
         buttons.append([InlineKeyboardButton(text=f"❌ حذف پلن: {r[1]}", callback_data=f"delplan_{r[0]}")])
     buttons.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data="back_admin")])
     await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
@@ -312,6 +379,7 @@ async def delete_plan(call: CallbackQuery):
     await call.answer("✅ پلن حذف شد.")
     await list_plans(call)
 
+# --- خرید سرویس و تحویل یوزرنیم و پسورد ---
 @dp.message(F.text == "🛒 خرید پنل / سرویس")
 async def buy_service(message: Message):
     async with aiosqlite.connect(DB_NAME) as db:
@@ -324,12 +392,22 @@ async def buy_service(message: Message):
 
 @dp.callback_query(F.data.startswith("buyplan_"))
 async def confirm_buy_plan(call: CallbackQuery):
+    await call.answer()
     plan_id = call.data.split("_")[1]
     async with aiosqlite.connect(DB_NAME) as db:
-        plan = await (await db.execute("SELECT title, price, days, limit_info FROM plans WHERE id = ?", (plan_id,))).fetchone()
+        plan = await (await db.execute("SELECT title, price, days, volume_gb, user_limit FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (call.from_user.id,))).fetchone()
     if not plan: return
-    text = f"📦 <b>مشخصات سرویس:</b>\n\n🔹 نام پلن: {plan[0]}\n⏳ مدت زمان: {plan[2]} روز\n📊 حجم/ظرفیت: {plan[3]}\n💳 مبلغ قابل پرداخت: <b>{plan[1]:,} تومان</b>\n💰 موجودی فعلی شما: {user[0]:,} تومان"
+    text = (
+        f"📦 <b>مشخصات سرویس انتخابی:</b>\n\n"
+        f"🔹 نام پلن: <b>{plan[0]}</b>\n"
+        f"⏳ تایم پنل: <b>{fmt_val(plan[2], 'روز')}</b>\n"
+        f"📊 حجم پنل: <b>{fmt_val(plan[3], 'گیگابایت')}</b>\n"
+        f"👥 محدودیت یوزر: <b>{fmt_val(plan[4], 'کاربر')}</b>\n"
+        f"〰️〰️〰️〰️〰️\n"
+        f"💳 مبلغ قابل پرداخت: <b>{plan[1]:,} تومان</b>\n"
+        f"💰 موجودی فعلی شما: {user[0]:,} تومان"
+    )
     kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ تایید و پرداخت از کیف پول", callback_data=f"payplan_{plan_id}")]])
     await call.message.edit_text(text, reply_markup=kb)
 
@@ -338,20 +416,39 @@ async def process_purchase(call: CallbackQuery):
     plan_id = call.data.split("_")[1]
     user_id = call.from_user.id
     async with aiosqlite.connect(DB_NAME) as db:
-        plan = await (await db.execute("SELECT title, price, panel_id FROM plans WHERE id = ?", (plan_id,))).fetchone()
+        plan = await (await db.execute("SELECT title, price, panel_id, days, volume_gb, user_limit FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))).fetchone()
-        panel = await (await db.execute("SELECT name, url FROM panels WHERE id = ?", (plan[2],))).fetchone()
+        panel = await (await db.execute("SELECT name, url, username, password FROM panels WHERE id = ?", (plan[2],))).fetchone()
+        
+        if not panel:
+            await call.answer("❌ پنل متصل به این پلن یافت نشد!", show_alert=True)
+            return
         if user[0] < plan[1]:
             await call.answer("❌ موجودی کیف پول شما کافی نیست! ابتدا حساب خود را شارژ کنید.", show_alert=True)
             return
+            
+        await call.answer()
         new_balance = user[0] - plan[1]
         await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, user_id))
-        order_details = f"پنل: {panel[0]} | آدرس: {panel[1]} | پلن: {plan[0]}"
+        
+        order_details = (
+            f"📌 پنل: <b>{panel[0]}</b> ({plan[0]})\n"
+            f"🌐 آدرس ورود: <code>{panel[1]}</code>\n"
+            f"👤 نام کاربری: <code>{panel[2]}</code>\n"
+            f"🔑 رمز عبور: <code>{panel[3]}</code>\n"
+            f"⏳ تایم: {fmt_val(plan[3], 'روز')} | 📊 حجم: {fmt_val(plan[4], 'گیگ')} | 👥 یوزر: {fmt_val(plan[5], 'کاربر')}"
+        )
         await db.execute("INSERT INTO orders (user_id, plan_id, details) VALUES (?, ?, ?)", (user_id, plan_id, order_details))
         await db.commit()
-    await call.message.edit_text(f"🎉 <b>خرید شما با موفقیت انجام شد!</b>\n\n📄 جزئیات سفارش:\n{order_details}\n💰 موجودی باقیمانده: {new_balance:,} تومان")
+
+    await call.message.edit_text(
+        f"🎉 <b>خرید شما با موفقیت انجام شد!</b>\n\n"
+        f"🔐 <b>اطلاعات ورود به پنل شما:</b>\n"
+        f"{order_details}\n\n"
+        f"💰 موجودی باقیمانده: {new_balance:,} تومان"
+    )
     for admin in config.ADMINS:
-        await bot.send_message(admin, f"🔔 <b>فروش جدید!</b>\nکاربر: <code>{user_id}</code>\nسفارش: {order_details}")
+        await bot.send_message(admin, f"🔔 <b>فروش جدید!</b>\n👤 خریدار: <code>{user_id}</code>\n{order_details}")
 
 @dp.message(F.text == "💰 کیف پول و افزایش موجودی")
 async def wallet_menu(message: Message):
@@ -362,6 +459,7 @@ async def wallet_menu(message: Message):
 
 @dp.callback_query(F.data == "deposit_card")
 async def deposit_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
     await call.message.edit_text("مبلغ مورد نظر برای افزایش موجودی را به <b>تومان</b> وارد کنید:")
     await state.set_state(DepositState.amount)
 
@@ -393,6 +491,7 @@ async def deposit_receipt(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("apppay_"))
 async def approve_payment(call: CallbackQuery):
+    await call.answer()
     _, pay_id, user_id, amount = call.data.split("_")
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("UPDATE payments SET status = 'approved' WHERE id = ?", (pay_id,))
@@ -403,6 +502,7 @@ async def approve_payment(call: CallbackQuery):
 
 @dp.callback_query(F.data.startswith("rejpay_"))
 async def reject_payment(call: CallbackQuery):
+    await call.answer()
     _, pay_id, user_id = call.data.split("_")
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("UPDATE payments SET status = 'rejected' WHERE id = ?", (pay_id,))
@@ -420,6 +520,7 @@ async def show_stats(call: CallbackQuery):
 
 @dp.callback_query(F.data == "admin_users")
 async def manage_users_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
     await call.message.edit_text("آیدی عددی کاربر را ارسال کنید:")
     await state.set_state(UserManageState.user_id)
 
@@ -447,6 +548,7 @@ async def manage_user_balance(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "admin_broadcast")
 async def broadcast_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
     await call.message.edit_text("پیام خود را برای ارسال به تمام کاربران بفرستید:")
     await state.set_state(BroadcastState.message)
 
@@ -465,6 +567,7 @@ async def broadcast_send(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "back_admin")
 async def back_to_admin(call: CallbackQuery):
+    await call.answer()
     await call.message.edit_text("🛠 <b>بخش مدیریت کل ربات:</b>", reply_markup=admin_menu())
 
 @dp.message(F.text == "📦 سرویس‌های من")
@@ -476,7 +579,7 @@ async def my_services(message: Message):
         return
     text = "📦 <b>سرویس‌های خریداری شده شما:</b>\n\n"
     for o in orders:
-        text += f"🔹 {o[0]}\n📅 تاریخ: {o[1]}\n〰️〰️〰️\n"
+        text += f"{o[0]}\n📅 تاریخ خرید: {o[1]}\n〰️〰️〰️〰️〰️\n"
     await message.answer(text)
 
 @dp.message(F.text == "👤 حساب کاربری")
@@ -517,5 +620,5 @@ EOF
 
 systemctl daemon-reload
 systemctl enable panel_shop_bot
-systemctl start panel_shop_bot
-echo "🎉 ربات با موفقیت نصب و در پس‌زمینه اجرا شد!"
+systemctl restart panel_shop_bot
+echo "🎉 ربات با موفقیت نصب/آپدیت و در پس‌زمینه اجرا شد!"
