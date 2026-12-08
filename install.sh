@@ -1,4 +1,7 @@
 #!/bin/bash
+systemctl stop panel_shop_bot 2>/dev/null
+rm -rf /root/panel_shop_bot
+
 apt update && apt install python3 python3-pip -y
 pip3 install aiogram==2.25.1 aiohttp aiosqlite --break-system-packages 2>/dev/null || pip3 install aiogram==2.25.1 aiohttp aiosqlite
 
@@ -15,7 +18,7 @@ def load_or_setup_config():
             return json.load(f)
 
     print("\n=========================================")
-    print("⚙️  تنظیمات اولیه ربات فروش پنل")
+    print("⚙️  راه‌اندازی ربات فروش پنل")
     print("=========================================")
 
     while True:
@@ -34,30 +37,26 @@ def load_or_setup_config():
             pass
         print("❌ لطفاً فقط عدد وارد کنید (مثال: 123456789).")
 
-    card_number = input("3. شماره کارت جهت واریز وجه: ").strip()
-    card_holder = input("4. نام صاحب حساب: ").strip()
-    support_id = input("5. آیدی پشتیبانی (مثال: @Support): ").strip()
-
     data = {
         "BOT_TOKEN": bot_token,
         "ADMINS": admins,
-        "CARD_NUMBER": card_number,
-        "CARD_HOLDER": card_holder,
-        "SUPPORT_ID": support_id
+        "CARD_NUMBER": "تنظیم نشده (از پنل ادمین وارد کنید)",
+        "CARD_HOLDER": "تنظیم نشده",
+        "SUPPORT_ID": "@Support"
     }
 
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=4)
 
-    print("\n✅ تنظیمات ذخیره شد! در حال راه‌اندازی ربات...\n")
+    print("\n✅ تنظیمات ذخیره شد! در حال اجرای ربات...\n")
     return data
 
 _cfg = load_or_setup_config()
 BOT_TOKEN = _cfg["BOT_TOKEN"]
 ADMINS = _cfg["ADMINS"]
-CARD_NUMBER = _cfg["CARD_NUMBER"]
-CARD_HOLDER = _cfg["CARD_HOLDER"]
-SUPPORT_ID = _cfg["SUPPORT_ID"]
+CARD_NUMBER = _cfg.get("CARD_NUMBER", "")
+CARD_HOLDER = _cfg.get("CARD_HOLDER", "")
+SUPPORT_ID = _cfg.get("SUPPORT_ID", "")
 EOF
 
 cat << "EOF" > database.py
@@ -70,13 +69,13 @@ async def init_db():
         await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, balance INTEGER DEFAULT 0, is_banned INTEGER DEFAULT 0, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         await db.execute("CREATE TABLE IF NOT EXISTS panels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, panel_type TEXT, url TEXT, username TEXT, password TEXT, is_active INTEGER DEFAULT 1)")
         await db.execute("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER, limit_info TEXT, description TEXT)")
-        await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT \"pending\")")
+        await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending')")
         await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         await db.commit()
 EOF
 
 cat << "EOF" > bot.py
-import logging, aiosqlite
+import logging, aiosqlite, json
 from aiogram import Bot, Dispatcher, types
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher import FSMContext
@@ -105,6 +104,9 @@ class UserManageState(StatesGroup):
 class BroadcastState(StatesGroup):
     message = State()
 
+class SettingsState(StatesGroup):
+    card_info, support_id = State(), State()
+
 def main_menu(user_id):
     kb = ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     kb.add(
@@ -126,6 +128,7 @@ def admin_menu():
         InlineKeyboardButton("➕ افزودن پلن فروش", callback_data="admin_add_plan"),
         InlineKeyboardButton("📋 لیست پلن‌ها", callback_data="admin_list_plans"),
         InlineKeyboardButton("👤 مدیریت کاربران", callback_data="admin_users"),
+        InlineKeyboardButton("💳 تنظیم کارت و پشتیبانی", callback_data="admin_settings"),
         InlineKeyboardButton("📊 آمار ربات", callback_data="admin_stats"),
         InlineKeyboardButton("📢 ارسال همگانی", callback_data="admin_broadcast")
     )
@@ -145,6 +148,34 @@ async def open_admin_panel(message: types.Message, state: FSMContext):
     if message.from_user.id not in config.ADMINS: return
     await state.finish()
     await message.answer("🛠 <b>بخش مدیریت کل ربات:</b>", reply_markup=admin_menu())
+
+@dp.callback_query_handler(text="admin_settings")
+async def set_card_start(call: types.CallbackQuery):
+    if call.from_user.id not in config.ADMINS: return
+    await call.message.edit_text("شماره کارت و نام صاحب حساب را در یک خط ارسال کنید:\nمثال: <code>6037997700000000 - علی رضایی</code>")
+    await SettingsState.card_info.set()
+
+@dp.message_handler(state=SettingsState.card_info)
+async def set_card_done(message: types.Message, state: FSMContext):
+    await state.update_data(card=message.text)
+    await message.answer("آیدی پشتیبانی را وارد کنید (مثال: @Support):")
+    await SettingsState.support_id.set()
+
+@dp.message_handler(state=SettingsState.support_id)
+async def set_support_done(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    with open(config.SETTINGS_FILE, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    cfg["CARD_NUMBER"] = data["card"]
+    cfg["CARD_HOLDER"] = ""
+    cfg["SUPPORT_ID"] = message.text
+    with open(config.SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=4)
+    config.CARD_NUMBER = data["card"]
+    config.CARD_HOLDER = ""
+    config.SUPPORT_ID = message.text
+    await state.finish()
+    await message.answer("✅ شماره کارت و آیدی پشتیبانی ذخیره شد.", reply_markup=admin_menu())
 
 @dp.callback_query_handler(text="admin_add_panel")
 async def start_add_panel(call: types.CallbackQuery):
@@ -186,11 +217,14 @@ async def panel_user_step(message: types.Message, state: FSMContext):
 @dp.message_handler(state=AddPanelState.password)
 async def panel_pass_step(message: types.Message, state: FSMContext):
     data = await state.get_data()
+    pname = data["name"]
+    ptype = data["panel_type"]
+    purl = data["url"]
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("INSERT INTO panels (name, panel_type, url, username, password) VALUES (?, ?, ?, ?, ?)", (data["name"], data["panel_type"], data["url"], data["username"], message.text))
+        await db.execute("INSERT INTO panels (name, panel_type, url, username, password) VALUES (?, ?, ?, ?, ?)", (pname, ptype, purl, data["username"], message.text))
         await db.commit()
     await state.finish()
-    await message.answer(f"✅ <b>پنل جدید با موفقیت ثبت شد!</b>\n\n📌 نام: {data[\"name\"]}\n🔧 نوع: {data[\"panel_type\"]}\n🌐 آدرس: <code>{data[\"url\"]}</code>", reply_markup=admin_menu())
+    await message.answer(f"✅ <b>پنل جدید با موفقیت ثبت شد!</b>\n\n📌 نام: {pname}\n🔧 نوع: {ptype}\n🌐 آدرس: <code>{purl}</code>", reply_markup=admin_menu())
 
 @dp.callback_query_handler(text="admin_list_panels")
 async def list_panels(call: types.CallbackQuery):
@@ -375,7 +409,7 @@ async def deposit_receipt(message: types.Message, state: FSMContext):
 async def approve_payment(call: types.CallbackQuery):
     _, pay_id, user_id, amount = call.data.split("_")
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("UPDATE payments SET status = \"approved\" WHERE id = ?", (pay_id,))
+        await db.execute("UPDATE payments SET status = 'approved' WHERE id = ?", (pay_id,))
         await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (int(amount), int(user_id)))
         await db.commit()
     await call.message.edit_caption(call.message.caption + "\n\n✅ <b>تایید شد.</b>")
@@ -385,7 +419,7 @@ async def approve_payment(call: types.CallbackQuery):
 async def reject_payment(call: types.CallbackQuery):
     _, pay_id, user_id = call.data.split("_")
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("UPDATE payments SET status = \"rejected\" WHERE id = ?", (pay_id,))
+        await db.execute("UPDATE payments SET status = 'rejected' WHERE id = ?", (pay_id,))
         await db.commit()
     await call.message.edit_caption(call.message.caption + "\n\n❌ <b>رد شد.</b>")
     await bot.send_message(int(user_id), "❌ رسید ارسالی شما توسط مدیریت رد شد.")
@@ -499,4 +533,3 @@ systemctl daemon-reload
 systemctl enable panel_shop_bot
 systemctl start panel_shop_bot
 echo "🎉 ربات با موفقیت نصب و در پس‌زمینه اجرا شد!"
-
