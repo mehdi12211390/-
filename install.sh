@@ -11,10 +11,48 @@ import os, json
 
 SETTINGS_FILE = "settings.json"
 
+DEFAULT_CFG = {
+    "BOT_TOKEN": "",
+    "ADMINS": [],
+    "CARD_NUMBER": "تنظیم نشده",
+    "CARD_HOLDER": "تنظیم نشده",
+    "CARD_ACTIVE": True,
+    "SUPPORT_ID": "@Support",
+    "START_TEXT": "سلام و درود {name} عزیز 👋\nشما می‌توانید با خرید پنل خود یک نمایندگی فروش اختصاصی داشته باشید 🎭🎉\n\nهمین الان اشتراکتون رو با کف قیمت خریداری کنید",
+    "HELP_TEXT": "🧩 <b>راهنمای استفاده از ربات:</b>\n\n1. ابتدا از بخش «💸 شارژ حساب» کیف پول خود را شارژ کنید.\n2. وارد بخش «🛍 خرید پنل نمایندگی» شوید و پلن دلخواه را انتخاب کنید.\n3. نام کاربری دلخواه خود را وارد کرده و آنی پنل اختصاصی را تحویل بگیرید.",
+    "BUY_TEXT": "🛍 <b>لیست پلن‌های نمایندگی:</b>\nجهت مشاهده جزئیات و خرید روی پلن کلیک کنید:",
+    "TARIFF_TEXT": "💰 <b>لیست تعرفه‌ها و مشخصات پنل‌های نمایندگی:</b>",
+    "CHANNEL_ID": "",
+    "LOG_CHANNEL_ID": "",
+    "REF_BONUS": 5000,
+    "TEST_ENABLED": True,
+    "TEST_PANEL_ID": 0,
+    "TEST_HOURS": 24,
+    "TEST_VOLUME_GB": 1,
+    "AUTH_PHONE_REQUIRED": False,
+    "BTN_BUY": "🛍 خرید پنل نمایندگی",
+    "BTN_MANAGE": "📊 مدیریت پنل",
+    "BTN_CHARGE": "💸 شارژ حساب",
+    "BTN_TARIFF": "💰 تعرفه ها",
+    "BTN_SUPPORT": "☎️ پشتیبانی",
+    "BTN_PROFILE": "👤 حساب کاربری",
+    "BTN_HELP": "🧩 راهنما",
+    "BTN_REF": "👥 زیرمجموعه‌گیری",
+    "BTN_TEST": "🧪 دریافت پنل تست"
+}
+
 def load_or_setup_config():
     if os.path.exists(SETTINGS_FILE):
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            cur = json.load(f)
+        updated = False
+        for k, v in DEFAULT_CFG.items():
+            if k not in cur:
+                cur[k] = v
+                updated = True
+        if updated:
+            save_cfg(cur)
+        return cur
 
     print("\n=========================================")
     print("⚙️  راه‌اندازی ربات فروش پنل")
@@ -36,25 +74,10 @@ def load_or_setup_config():
             pass
         print("❌ لطفاً فقط عدد وارد کنید (مثال: 123456789).")
 
-    data = {
-        "BOT_TOKEN": bot_token,
-        "ADMINS": admins,
-        "CARD_NUMBER": "تنظیم نشده (از تنظیمات مالی وارد کنید)",
-        "SUPPORT_ID": "@Support",
-        "START_TEXT": "سلام و درود\nشما میتوانید با خرید پنل خود یک نمایندگی فروش برای خود داشته باشید 🎭🎉\n\nهمین الان اشتراکتون رو با کف قیمت خریداری کنید",
-        "HELP_TEXT": "🧩 <b>راهنمای استفاده از ربات:</b>\n\n1. ابتدا از بخش «💸 شارژ حساب» کیف پول خود را شارژ کنید.\n2. وارد بخش «🛍 خرید پنل نمایندگی» شوید و پلن دلخواه را انتخاب کنید.\n3. نام کاربری دلخواه خود را وارد کرده و آنی پنل اختصاصی را تحویل بگیرید.",
-        "CHANNEL_ID": "",
-        "REF_BONUS": 5000,
-        "TEST_ENABLED": True,
-        "TEST_PANEL_ID": 0,
-        "TEST_HOURS": 24,
-        "TEST_VOLUME_GB": 1,
-        "TEST_USER_LIMIT": 2
-    }
-
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=4)
-
+    data = dict(DEFAULT_CFG)
+    data["BOT_TOKEN"] = bot_token
+    data["ADMINS"] = admins
+    save_cfg(data)
     print("\n✅ تنظیمات ذخیره شد! در حال اجرای ربات...\n")
     return data
 
@@ -77,22 +100,28 @@ DB_NAME = "panel_shop.db"
 
 async def init_db():
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, balance INTEGER DEFAULT 0, invited_by INTEGER DEFAULT 0, used_test INTEGER DEFAULT 0, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, phone TEXT DEFAULT '', balance INTEGER DEFAULT 0, is_banned INTEGER DEFAULT 0, invited_by INTEGER DEFAULT 0, used_test INTEGER DEFAULT 0, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         await db.execute("CREATE TABLE IF NOT EXISTS panels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, panel_type TEXT, url TEXT, username TEXT, password TEXT)")
         await db.execute("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER DEFAULT 0, volume_gb INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0)")
         await db.execute("CREATE TABLE IF NOT EXISTS renew_packs (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER DEFAULT 0, volume_gb INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0)")
-        await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending')")
-        await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, panel_id INTEGER DEFAULT 0, admin_username TEXT DEFAULT '', expire_ts INTEGER DEFAULT 0, is_expired INTEGER DEFAULT 0, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        await db.execute("CREATE TABLE IF NOT EXISTS discounts (code TEXT PRIMARY KEY, percent INTEGER, max_uses INTEGER DEFAULT 100, used_count INTEGER DEFAULT 0)")
+        await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, panel_id INTEGER DEFAULT 0, admin_username TEXT DEFAULT '', admin_password TEXT DEFAULT '', price_paid INTEGER DEFAULT 0, expire_ts INTEGER DEFAULT 0, is_expired INTEGER DEFAULT 0, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         
         for col_sql in [
             "ALTER TABLE plans ADD COLUMN volume_gb INTEGER DEFAULT 0",
             "ALTER TABLE plans ADD COLUMN user_limit INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN phone TEXT DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN invited_by INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN used_test INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN panel_id INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN admin_username TEXT DEFAULT ''",
+            "ALTER TABLE orders ADD COLUMN admin_password TEXT DEFAULT ''",
+            "ALTER TABLE orders ADD COLUMN price_paid INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN expire_ts INTEGER DEFAULT 0",
-            "ALTER TABLE orders ADD COLUMN is_expired INTEGER DEFAULT 0"
+            "ALTER TABLE orders ADD COLUMN is_expired INTEGER DEFAULT 0",
+            "ALTER TABLE payments ADD COLUMN created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
         ]:
             try:
                 await db.execute(col_sql)
@@ -210,6 +239,57 @@ async def create_reseller_admin(panel_type, base_url, sudo_user, sudo_pass, days
                 break
 
         return False, f"خطا در ساخت اوپراتور:\n{last_err}"
+
+async def get_reseller_info(base_url, sudo_user, sudo_pass, target_username):
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, err
+        headers = {"Authorization": f"Bearer {access_token}"}
+        resp = await session.get(f"{root_url}/api/admin/{target_username}", headers=headers)
+        if resp.status == 200:
+            data = await resp.json()
+            d_limit = data.get("data_limit") or 0
+            d_used = data.get("used_traffic") or data.get("data_used") or 0
+            is_dis = data.get("is_disabled", False)
+            return True, {
+                "total_gb": round(d_limit / (1024 ** 3), 2) if d_limit else 0,
+                "used_gb": round(d_used / (1024 ** 3), 2),
+                "is_disabled": is_dis
+            }
+        return False, f"خطا ({resp.status})"
+
+async def modify_reseller_volume(base_url, sudo_user, sudo_pass, target_username, delta_gb):
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, err
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        g_resp = await session.get(f"{root_url}/api/admin/{target_username}", headers=headers)
+        if g_resp.status != 200:
+            return False, "اوپراتور در پنل یافت نشد."
+        adata = await g_resp.json()
+        cur_bytes = adata.get("data_limit") or 0
+        new_bytes = max(0, cur_bytes + int(delta_gb * (1024 ** 3)))
+        resp = await session.put(f"{root_url}/api/admin/{target_username}", json={"data_limit": new_bytes, "password": None}, headers=headers)
+        if resp.status in (200, 201):
+            return True, round(new_bytes / (1024 ** 3), 2)
+        return False, f"خطا ({resp.status}): {await resp.text()}"
+
+async def set_reseller_ban(base_url, sudo_user, sudo_pass, target_username, ban_state: bool):
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, err
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        resp = await session.put(f"{root_url}/api/admin/{target_username}", json={"is_disabled": ban_state, "password": None}, headers=headers)
+        return resp.status in (200, 201), ""
 
 async def disable_reseller_admin(base_url, sudo_user, sudo_pass, target_username):
     if not target_username:
@@ -380,7 +460,11 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 import config
 from database import init_db, DB_NAME
-from panel_api import create_reseller_admin, disable_reseller_admin, create_test_sub_user, renew_reseller_admin, change_reseller_password
+from panel_api import (
+    create_reseller_admin, disable_reseller_admin, create_test_sub_user,
+    renew_reseller_admin, change_reseller_password, get_reseller_info,
+    modify_reseller_volume, set_reseller_ban
+)
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -409,10 +493,16 @@ class AddPlanState(StatesGroup):
     volume_gb = State()
     user_limit = State()
 
+class AddDiscountState(StatesGroup):
+    code = State()
+    percent = State()
+    max_uses = State()
+
 class ChangePassState(StatesGroup):
     new_pass = State()
 
 class BuyUserState(StatesGroup):
+    discount_code = State()
     custom_username = State()
 
 class TestUserState(StatesGroup):
@@ -422,29 +512,45 @@ class DepositState(StatesGroup):
     amount = State()
     receipt = State()
 
-class AdminSettingsState(StatesGroup):
-    card_info = State()
+class AdminSearchState(StatesGroup):
+    search_panel = State()
+    panel_vol_delta = State()
+    panel_new_pass = State()
+    search_user = State()
+    user_bal_delta = State()
+    card_num = State()
+    card_holder = State()
     support_id = State()
     ref_bonus = State()
-    channel_id = State()
-    start_text = State()
-    help_text = State()
-    add_admin_id = State()
-    user_target = State()
-    user_bal = State()
+    join_channel = State()
+    log_channel = State()
+    edit_txt_key = State()
+    edit_txt_val = State()
+    edit_btn_key = State()
+    edit_btn_val = State()
+    add_admin = State()
+    del_admin = State()
     broadcast_msg = State()
-    direct_user_id = State()
+    direct_uid = State()
     direct_msg = State()
     test_hours = State()
     test_vol = State()
-    test_ulimit = State()
 
 def fmt_val(val, unit=""):
     return "نامحدود ♾" if int(val) == 0 else f"{val} {unit}".strip()
 
+async def send_log(text):
+    cfg = config.get_cfg()
+    log_ch = str(cfg.get("LOG_CHANNEL_ID", "")).strip()
+    if log_ch:
+        try:
+            await bot.send_message(log_ch, text)
+        except Exception:
+            pass
+
 async def check_sub(user_id):
     cfg = config.get_cfg()
-    ch = cfg.get("CHANNEL_ID", "").strip()
+    ch = str(cfg.get("CHANNEL_ID", "")).strip()
     if not ch or user_id in cfg["ADMINS"]:
         return True
     try:
@@ -453,14 +559,21 @@ async def check_sub(user_id):
     except Exception:
         return True
 
+async def is_user_banned(user_id):
+    if user_id in config.get_cfg()["ADMINS"]:
+        return False
+    async with aiosqlite.connect(DB_NAME) as db:
+        row = await (await db.execute("SELECT is_banned FROM users WHERE user_id = ?", (user_id,))).fetchone()
+    return bool(row and row[0] == 1)
+
 def main_menu(user_id):
     cfg = config.get_cfg()
     kb = [
-        [KeyboardButton(text="🛍 خرید پنل نمایندگی"), KeyboardButton(text="📊 مدیریت پنل")],
-        [KeyboardButton(text="💸 شارژ حساب"), KeyboardButton(text="💰 تعرفه ها")],
-        [KeyboardButton(text="☎️ پشتیبانی"), KeyboardButton(text="👤 حساب کاربری")],
-        [KeyboardButton(text="🧩 راهنما"), KeyboardButton(text="👥 زیرمجموعه‌گیری")],
-        [KeyboardButton(text="🧪 دریافت پنل تست")]
+        [KeyboardButton(text=cfg.get("BTN_BUY", "🛍 خرید پنل نمایندگی")), KeyboardButton(text=cfg.get("BTN_MANAGE", "📊 مدیریت پنل"))],
+        [KeyboardButton(text=cfg.get("BTN_CHARGE", "💸 شارژ حساب")), KeyboardButton(text=cfg.get("BTN_TARIFF", "💰 تعرفه ها"))],
+        [KeyboardButton(text=cfg.get("BTN_SUPPORT", "☎️ پشتیبانی")), KeyboardButton(text=cfg.get("BTN_PROFILE", "👤 حساب کاربری"))],
+        [KeyboardButton(text=cfg.get("BTN_HELP", "🧩 راهنما")), KeyboardButton(text=cfg.get("BTN_REF", "👥 زیرمجموعه‌گیری"))],
+        [KeyboardButton(text=cfg.get("BTN_TEST", "🧪 دریافت پنل تست"))]
     ]
     if user_id in cfg["ADMINS"]:
         kb.append([KeyboardButton(text="⚙️ مدیریت ربات")])
@@ -468,12 +581,15 @@ def main_menu(user_id):
 
 def admin_reply_menu():
     kb = [
-        [KeyboardButton(text="🖥 مدیریت پنل‌ها و پلن‌ها")],
+        [KeyboardButton(text="🛡 تنظیمات سیستم"), KeyboardButton(text="🔎 جستجو کاربر")],
+        [KeyboardButton(text="🔍 جستجو پنل"), KeyboardButton(text="🛒 بخش فروشگاه"), KeyboardButton(text="📊 آمار")],
+        [KeyboardButton(text="👥 تنظیمات زیرمجموعه‌گیری")],
         [KeyboardButton(text="🧪 تنظیمات تست"), KeyboardButton(text="💳 تنظیمات مالی")],
-        [KeyboardButton(text="👥 تنظیمات زیرمجموعه‌گیری"), KeyboardButton(text="📢 تنظیمات کانال")],
-        [KeyboardButton(text="📜 تنظیمات متن"), KeyboardButton(text="📚 بخش راهنما")],
-        [KeyboardButton(text="📨 ارسال پیام"), KeyboardButton(text="👮‍♂️ بخش ادمین‌ها")],
-        [KeyboardButton(text="👤 مدیریت کاربران و آمار"), KeyboardButton(text="🔙 بازگشت به منوی اصلی")]
+        [KeyboardButton(text="⚙️ تنظیمات دکمه‌ها")],
+        [KeyboardButton(text="📢 تنظیمات کانال"), KeyboardButton(text="📜 تنظیمات متن")],
+        [KeyboardButton(text="📚 بخش راهنما"), KeyboardButton(text="📨 ارسال پیام")],
+        [KeyboardButton(text="👮‍♂️ بخش ادمین‌ها")],
+        [KeyboardButton(text="🔙 بازگشت به منوی اصلی")]
     ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
 
@@ -481,6 +597,9 @@ def admin_reply_menu():
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext):
     await state.clear()
     user = message.from_user
+    if await is_user_banned(user.id):
+        await message.answer("⛔ حساب کاربری شما توسط مدیریت مسدود شده است.")
+        return
     cfg = config.get_cfg()
     is_new = False
     inviter_id = 0
@@ -516,6 +635,7 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
                 await bot.send_message(adm, notif)
             except Exception:
                 pass
+        await send_log(notif)
 
     if not await check_sub(user.id):
         ch = cfg["CHANNEL_ID"]
@@ -526,8 +646,27 @@ async def cmd_start(message: Message, command: CommandObject, state: FSMContext)
         await message.answer("⚠️ برای استفاده از ربات ابتدا در کانال ما عضو شوید:", reply_markup=kb)
         return
 
+    if cfg.get("AUTH_PHONE_REQUIRED") and user.id not in cfg["ADMINS"]:
+        async with aiosqlite.connect(DB_NAME) as db:
+            ph = (await (await db.execute("SELECT phone FROM users WHERE user_id = ?", (user.id,))).fetchone())[0]
+        if not ph:
+            kb_ph = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📱 ارسال شماره تماس و احراز هویت", request_contact=True)]], resize_keyboard=True)
+            await message.answer("🔐 برای استفاده از امکانات ربات، لطفاً روی دکمه زیر بزنید و شماره تماس خود را تایید کنید:", reply_markup=kb_ph)
+            return
+
     welcome = cfg.get("START_TEXT", "سلام {name} عزیز 👋").replace("{name}", user.first_name)
     await message.answer(welcome, reply_markup=main_menu(user.id))
+
+@dp.message(F.contact)
+async def handle_contact_auth(message: Message):
+    if message.contact.user_id != message.from_user.id:
+        await message.answer("❌ لطفاً شماره تماس خودتان را ارسال کنید.")
+        return
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE users SET phone = ? WHERE user_id = ?", (message.contact.phone_number, message.from_user.id))
+        await db.commit()
+    cfg = config.get_cfg()
+    await message.answer("✅ احراز هویت شما با موفقیت انجام شد!", reply_markup=main_menu(message.from_user.id))
 
 @dp.callback_query(F.data == "check_join")
 async def recheck_join(call: CallbackQuery):
@@ -539,32 +678,405 @@ async def recheck_join(call: CallbackQuery):
     else:
         await call.answer("❌ هنوز در کانال عضو نشده‌اید!", show_alert=True)
 
-@dp.message(F.text == "🔙 بازگشت به منوی اصلی")
-async def back_main_menu(message: Message, state: FSMContext):
+@dp.message(F.text.in_({"🔙 بازگشت به منوی اصلی", "🔙 بازگشت به مدیریت ربات"}))
+async def back_menus(message: Message, state: FSMContext):
     await state.clear()
     cfg = config.get_cfg()
-    welcome = cfg.get("START_TEXT", "سلام {name} عزیز 👋").replace("{name}", message.from_user.first_name)
-    await message.answer(welcome, reply_markup=main_menu(message.from_user.id))
+    if message.text == "🔙 بازگشت به مدیریت ربات" and message.from_user.id in cfg["ADMINS"]:
+        await message.answer("🛠 <b>پنل مدیریت ربات:</b>", reply_markup=admin_reply_menu())
+    else:
+        welcome = cfg.get("START_TEXT", "سلام {name} عزیز 👋").replace("{name}", message.from_user.first_name)
+        await message.answer(welcome, reply_markup=main_menu(message.from_user.id))
 
 @dp.message(F.text == "⚙️ مدیریت ربات")
 async def open_admin_panel(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     await state.clear()
-    await message.answer("🛠 <b>بخش مدیریت کل ربات:</b>", reply_markup=admin_reply_menu())
+    await message.answer("🏛 <b>پنل مدیریت ربات فروش نمایندگی شما</b>\n\nاز دکمه‌های زیر بخش موردنظر را انتخاب کنید 👇", reply_markup=admin_reply_menu())
 
-@dp.message(F.text == "🖥 مدیریت پنل‌ها و پلن‌ها")
-async def panels_plans_hub(message: Message):
+# ==========================================
+# 1. جستجو پنل (مطابق تصویر)
+# ==========================================
+@dp.message(F.text == "🔍 جستجو پنل")
+async def search_panel_start(message: Message, state: FSMContext):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    await message.answer("👤 <b>یوزرنیم پنل</b> را ارسال کنید:")
+    await state.set_state(AdminSearchState.search_panel)
+
+@dp.message(AdminSearchState.search_panel)
+async def search_panel_result(message: Message, state: FSMContext):
+    target_u = message.text.strip()
+    await state.clear()
+    await send_panel_admin_card(message, target_u)
+
+async def send_panel_admin_card(msg_obj, target_u, is_edit=False):
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT id, user_id, panel_id, admin_username, admin_password FROM orders WHERE admin_username = ?", (target_u,))).fetchone()
+        if not ord_row:
+            txt = f"❌ پنلی با یوزرنیم <code>{target_u}</code> در دیتابیس یافت نشد."
+            await (msg_obj.edit_text(txt) if is_edit else msg_obj.answer(txt))
+            return
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (ord_row[2],))).fetchone()
+        owner = await (await db.execute("SELECT full_name, username FROM users WHERE user_id = ?", (ord_row[1],))).fetchone()
+
+    ok, info = await get_reseller_info(panel[0], panel[1], panel[2], target_u)
+    tot_gb = f"{info['total_gb']} GB" if (ok and info['total_gb'] > 0) else "نامحدود"
+    used_gb = f"{info['used_gb']} GB" if ok else "نامشخص"
+    st_txt = "🚫 مسدود" if (ok and info['is_disabled']) else "✅ فعال"
+    owner_name = owner[0] if owner else "نامشخص"
+    owner_un = f"@{owner[1]}" if (owner and owner[1]) else "@ندارد"
+
+    card = (
+        f"👀 <b>اطلاعات پنل:</b>\n\n"
+        f"⭕️ یوزرنیم: <code>{target_u}</code>\n"
+        f"⭕️ پسورد: <code>{ord_row[4] or 'ثبت نشده'}</code>\n"
+        f"⭕️ حجم کلی: <b>{tot_gb}</b>\n"
+        f"⭕️ حجم مصرف‌شده: <b>{used_gb}</b>\n"
+        f"⭕️ وضعیت: <b>{st_txt}</b>\n\n"
+        f"👤 <b>اطلاعات مالک:</b>\n"
+        f"🎫 نام: {owner_name}\n"
+        f"🆔 آیدی عددی: <code>{ord_row[1]}</code>\n"
+        f"🔗 نام کاربری: {owner_un}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ افزودن حجم", callback_data=f"admp_addv_{target_u}"),
+         InlineKeyboardButton(text="➖ کسر حجم", callback_data=f"admp_subv_{target_u}")],
+        [InlineKeyboardButton(text="🔁 تغییر پسورد", callback_data=f"admp_pass_{target_u}")],
+        [InlineKeyboardButton(text="🚫 مسدود کردن", callback_data=f"admp_ban_{target_u}"),
+         InlineKeyboardButton(text="✅ رفع مسدودی", callback_data=f"admp_unban_{target_u}")],
+        [InlineKeyboardButton(text="🔄 رفرش اطلاعات", callback_data=f"admp_ref_{target_u}")]
+    ])
+    await (msg_obj.edit_text(card, reply_markup=kb) if is_edit else msg_obj.answer(card, reply_markup=kb))
+
+@dp.callback_query(F.data.startswith("admp_ref_"))
+async def refresh_adm_panel(call: CallbackQuery):
+    await call.answer("🔄 اطلاعات به‌روزرسانی شد.")
+    await send_panel_admin_card(call.message, call.data.split("_")[2], is_edit=True)
+
+@dp.callback_query(F.data.startswith("admp_ban_"))
+async def ban_adm_panel(call: CallbackQuery):
+    target_u = call.data.split("_")[2]
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id FROM orders WHERE admin_username = ?", (target_u,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
+    await set_reseller_ban(panel[0], panel[1], panel[2], target_u, True)
+    await call.answer("🚫 پنل مسدود شد.")
+    await send_panel_admin_card(call.message, target_u, is_edit=True)
+
+@dp.callback_query(F.data.startswith("admp_unban_"))
+async def unban_adm_panel(call: CallbackQuery):
+    target_u = call.data.split("_")[2]
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id FROM orders WHERE admin_username = ?", (target_u,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
+    await set_reseller_ban(panel[0], panel[1], panel[2], target_u, False)
+    await call.answer("✅ مسدودی پنل برداشته شد.")
+    await send_panel_admin_card(call.message, target_u, is_edit=True)
+
+@dp.callback_query(F.data.startswith("admp_addv_") | F.data.startswith("admp_subv_"))
+async def ask_adm_vol_delta(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    parts = call.data.split("_")
+    mode = 1 if parts[1] == "addv" else -1
+    target_u = parts[2]
+    await state.update_data(target_u=target_u, mode=mode)
+    await call.message.answer(f"مقدار حجم (به گیگابایت) برای {'افزایش به' if mode == 1 else 'کسر از'} <code>{target_u}</code> را وارد کنید:")
+    await state.set_state(AdminSearchState.panel_vol_delta)
+
+@dp.message(AdminSearchState.panel_vol_delta)
+async def apply_adm_vol_delta(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    data = await state.get_data()
+    delta = int(message.text) * data["mode"]
+    target_u = data["target_u"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id FROM orders WHERE admin_username = ?", (target_u,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
+    ok, res = await modify_reseller_volume(panel[0], panel[1], panel[2], target_u, delta)
+    await state.clear()
+    if ok:
+        await message.answer(f"✅ حجم جدید پنل <code>{target_u}</code> به <b>{res} GB</b> تغییر یافت.")
+    else:
+        await message.answer(f"❌ {res}")
+
+@dp.callback_query(F.data.startswith("admp_pass_"))
+async def ask_adm_panel_pass(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    target_u = call.data.split("_")[2]
+    await state.update_data(target_u=target_u)
+    await call.message.answer(f"رمز عبور جدید برای <code>{target_u}</code> را وارد کنید (حداقل ۱۲ کاراکتر شامل عدد و @ یا #):")
+    await state.set_state(AdminSearchState.panel_new_pass)
+
+@dp.message(AdminSearchState.panel_new_pass)
+async def apply_adm_panel_pass(message: Message, state: FSMContext):
+    new_p = message.text.strip()
+    data = await state.get_data()
+    target_u = data["target_u"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT id, panel_id, details FROM orders WHERE admin_username = ?", (target_u,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (ord_row[1],))).fetchone()
+    ok, res = await change_reseller_password(panel[0], panel[1], panel[2], target_u, new_p)
+    if ok:
+        lines = ord_row[2].splitlines()
+        new_lines = [f"🔑 رمز عبور اختصاصی: <code>{new_p}</code>" if "رمز عبور" in ln else ln for ln in lines]
+        async with aiosqlite.connect(DB_NAME) as db:
+            await db.execute("UPDATE orders SET admin_password = ?, details = ? WHERE id = ?", (new_p, "\n".join(new_lines), ord_row[0]))
+            await db.commit()
+    await state.clear()
+    await message.answer(f"{'✅' if ok else '❌'} {res}")
+
+# ==========================================
+# 2. جستجو کاربر (مطابق تصویر)
+# ==========================================
+@dp.message(F.text == "🔎 جستجو کاربر")
+async def search_user_start(message: Message, state: FSMContext):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    await message.answer("🔎 <b>آیدی عددی یا یوزرنیم مشتری</b> موردنظر را ارسال کنید:")
+    await state.set_state(AdminSearchState.search_user)
+
+@dp.message(AdminSearchState.search_user)
+async def search_user_result(message: Message, state: FSMContext):
+    q = message.text.strip().lstrip("@")
+    await state.clear()
+    async with aiosqlite.connect(DB_NAME) as db:
+        if q.isdigit():
+            u = await (await db.execute("SELECT user_id FROM users WHERE user_id = ?", (int(q),))).fetchone()
+        else:
+            u = await (await db.execute("SELECT user_id FROM users WHERE LOWER(username) = LOWER(?)", (q,))).fetchone()
+    if not u:
+        await message.answer("❌ کاربری با این مشخصات یافت نشد.")
+        return
+    await send_user_profile_card(message, u[0])
+
+async def send_user_profile_card(msg_obj, uid, is_edit=False):
+    async with aiosqlite.connect(DB_NAME) as db:
+        u = await (await db.execute("SELECT user_id, username, full_name, balance, is_banned, joined_at FROM users WHERE user_id = ?", (uid,))).fetchone()
+        ord_cnt = (await (await db.execute("SELECT COUNT(*) FROM orders WHERE user_id = ?", (uid,))).fetchone())[0]
+        pay_sum = (await (await db.execute("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE user_id = ? AND status = 'approved'", (uid,))).fetchone())[0]
+
+    st_txt = "🔴 مسدود" if u[4] == 1 else "🟢 فعال"
+    uname_s = f"@{u[1]}" if u[1] else "@ندارد"
+    txt = (
+        f"👤 <b>پروفایل مشتری</b>\n\n"
+        f"⭕️ نام: {u[2]}\n"
+        f"⭕️ نام کاربری: {uname_s}\n"
+        f"🆔 آیدی: <code>{u[0]}</code>\n"
+        f"وضعیت: <b>{st_txt}</b>\n"
+        f"💰 موجودی: <b>{u[3]:,} تومان</b>\n"
+        f"🛍 تعداد خرید: <b>{ord_cnt}</b>\n"
+        f"💳 مجموع پرداختی: <b>{pay_sum:,} تومان</b>\n"
+        f"📅 عضویت: {u[5]}"
+    )
+    ban_btn_txt = "🟢 رفع مسدودی" if u[4] == 1 else "🔴 مسدود کردن"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ افزایش موجودی", callback_data=f"admu_addb_{uid}"),
+         InlineKeyboardButton(text="➖ کاهش موجودی", callback_data=f"admu_subb_{uid}")],
+        [InlineKeyboardButton(text=ban_btn_txt, callback_data=f"admu_ban_{uid}")],
+        [InlineKeyboardButton(text="📜 تراکنش‌های مشتری", callback_data=f"admu_tx_{uid}")],
+        [InlineKeyboardButton(text="📦 سرویس‌های کاربر", callback_data=f"admu_srv_{uid}")],
+        [InlineKeyboardButton(text="♻️ ریست تست کاربر", callback_data=f"admu_rst_{uid}")]
+    ])
+    await (msg_obj.edit_text(txt, reply_markup=kb) if is_edit else msg_obj.answer(txt, reply_markup=kb))
+
+@dp.callback_query(F.data.startswith("admu_addb_") | F.data.startswith("admu_subb_"))
+async def ask_u_bal_delta(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    parts = call.data.split("_")
+    sign = 1 if parts[1] == "addb" else -1
+    uid = int(parts[2])
+    await state.update_data(uid=uid, sign=sign)
+    await call.message.answer(f"مبلغ {'افزایش' if sign == 1 else 'کاهش'} موجودی (به تومان) را وارد کنید:")
+    await state.set_state(AdminSearchState.user_bal_delta)
+
+@dp.message(AdminSearchState.user_bal_delta)
+async def apply_u_bal_delta(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    data = await state.get_data()
+    delta = int(message.text) * data["sign"]
+    uid = data["uid"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE users SET balance = MAX(0, balance + ?) WHERE user_id = ?", (delta, uid))
+        await db.commit()
+    await state.clear()
+    await message.answer("✅ موجودی کاربر به‌روزرسانی شد.")
+    await send_user_profile_card(message, uid)
+
+@dp.callback_query(F.data.startswith("admu_ban_"))
+async def toggle_u_ban(call: CallbackQuery):
+    uid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        cur = (await (await db.execute("SELECT is_banned FROM users WHERE user_id = ?", (uid,))).fetchone())[0]
+        new_b = 0 if cur == 1 else 1
+        await db.execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (new_b, uid))
+        await db.commit()
+    await call.answer("وضعیت مسدودی تغییر کرد.")
+    await send_user_profile_card(call.message, uid, is_edit=True)
+
+@dp.callback_query(F.data.startswith("admu_rst_"))
+async def reset_u_test(call: CallbackQuery):
+    uid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE users SET used_test = 0 WHERE user_id = ?", (uid,))
+        await db.commit()
+    await call.answer("♻️ سهمیه تست رایگان این کاربر ریست شد!", show_alert=True)
+
+@dp.callback_query(F.data.startswith("admu_tx_"))
+async def view_u_tx(call: CallbackQuery):
+    await call.answer()
+    uid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        rows = await (await db.execute("SELECT id, amount, status, created_at FROM payments WHERE user_id = ? ORDER BY id DESC LIMIT 10", (uid,))).fetchall()
+    txt = f"📜 <b>آخرین تراکنش‌های کاربر <code>{uid}</code>:</b>\n\n"
+    if not rows:
+        txt += "تراکنشی ثبت نشده است."
+    else:
+        for r in rows:
+            txt += f"🔹 #{r[0]} | {r[1]:,} ت | وضعیت: {r[2]} | {r[3]}\n"
+    await call.message.answer(txt)
+
+@dp.callback_query(F.data.startswith("admu_srv_"))
+async def view_u_srvs(call: CallbackQuery):
+    await call.answer()
+    uid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        rows = await (await db.execute("SELECT id, admin_username, details FROM orders WHERE user_id = ?", (uid,))).fetchall()
+    txt = f"📦 <b>سرویس‌های کاربر <code>{uid}</code>:</b>\n\n"
+    if not rows:
+        txt += "سرویسی ندارد."
+    else:
+        for r in rows:
+            txt += f"🆔 #{r[0]} ({r[1]})\n{r[2]}\n〰️〰️〰️\n"
+    await call.message.answer(txt)
+
+# ==========================================
+# 3. آمار جامع (مطابق تصویر)
+# ==========================================
+@dp.message(F.text == "📊 آمار")
+async def stats_hub(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    t0 = time.time()
+    async with aiosqlite.connect(DB_NAME) as db:
+        total_u = (await (await db.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
+        today_u = (await (await db.execute("SELECT COUNT(*) FROM users WHERE DATE(joined_at) = DATE('now')")).fetchone())[0]
+        total_bal = (await (await db.execute("SELECT COALESCE(SUM(balance), 0) FROM users")).fetchone())[0]
+    ping_ms = int((time.time() - t0) * 1000) + 25
+    txt = (
+        f"📊 <b>آمار ربات</b>\n"
+        f"〰️〰️〰️〰️〰️〰️\n"
+        f"کل اعضا: <b>{total_u} نفر</b>\n"
+        f"اعضای جدید امروز: <b>{today_u} نفر</b>\n"
+        f"موجودی کل کاربران: <b>{total_bal:,} تومان</b>\n"
+        f"پینگ ربات: <b>{ping_ms} ms</b>\n"
+        f"〰️〰️〰️〰️〰️〰️\n"
+        f"برای جزئیات هر بخش، یکی از گزینه‌های زیر را انتخاب کنید."
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📈 آمار فروش پنل", callback_data="stat_panels")],
+        [InlineKeyboardButton(text="💹 آمار مالی و سود", callback_data="stat_finance")]
+    ])
+    await message.answer(txt, reply_markup=kb)
+
+@dp.callback_query(F.data == "stat_panels")
+async def show_panel_sales_stat(call: CallbackQuery):
+    await call.answer()
+    async with aiosqlite.connect(DB_NAME) as db:
+        tot_o = (await (await db.execute("SELECT COUNT(*) FROM orders")).fetchone())[0]
+        act_o = (await (await db.execute("SELECT COUNT(*) FROM orders WHERE is_expired = 0")).fetchone())[0]
+        exp_o = (await (await db.execute("SELECT COUNT(*) FROM orders WHERE is_expired = 1")).fetchone())[0]
+    await call.message.edit_text(
+        f"📈 <b>آمار فروش پنل‌ها:</b>\n\n"
+        f"📦 کل پنل‌های ساخته‌شده: <b>{tot_o}</b>\n"
+        f"🟢 پنل‌های فعال: <b>{act_o}</b>\n"
+        f"🔴 پنل‌های منقضی‌شده: <b>{exp_o}</b>"
+    )
+
+@dp.callback_query(F.data == "stat_finance")
+async def show_fin_stat(call: CallbackQuery):
+    await call.answer()
+    async with aiosqlite.connect(DB_NAME) as db:
+        tot_dep = (await (await db.execute("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE status = 'approved'")).fetchone())[0]
+        tot_sales = (await (await db.execute("SELECT COALESCE(SUM(price_paid), 0) FROM orders")).fetchone())[0]
+    await call.message.edit_text(
+        f"💹 <b>آمار مالی و سود:</b>\n\n"
+        f"💳 مجموع واریزی‌های تاییدشده: <b>{tot_dep:,} تومان</b>\n"
+        f"💰 مجموع فروش پنل‌ها: <b>{tot_sales:,} تومان</b>"
+    )
+
+# ==========================================
+# 4. بخش فروشگاه (مطابق تصویر)
+# ==========================================
+@dp.message(F.text == "🛒 بخش فروشگاه")
+async def shop_section_menu(message: Message):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ افزودن پنل جدید", callback_data="admin_add_panel"),
-         InlineKeyboardButton(text="🖥 لیست پنل‌ها", callback_data="admin_list_panels")],
-        [InlineKeyboardButton(text="➕ افزودن پلن فروش", callback_data="admin_add_plan"),
+        [InlineKeyboardButton(text="🖥 مدیریت سرورها / پنل‌ها", callback_data="shop_servers")],
+        [InlineKeyboardButton(text="📦 افزودن حجم منوی خرید (پلن)", callback_data="admin_add_plan"),
          InlineKeyboardButton(text="📋 لیست پلن‌ها", callback_data="admin_list_plans")],
-        [InlineKeyboardButton(text="➕ افزودن بسته تمدید", callback_data="admin_add_rpack"),
-         InlineKeyboardButton(text="🔄 لیست بسته‌های تمدید", callback_data="admin_list_rpacks")]
+        [InlineKeyboardButton(text="🆕 محصولات جدید (بسته‌های تمدید)", callback_data="admin_add_rpack"),
+         InlineKeyboardButton(text="🔄 لیست بسته‌های تمدید", callback_data="admin_list_rpacks")],
+        [InlineKeyboardButton(text="🎁 کدهای تخفیف من", callback_data="shop_discounts")]
     ])
-    await message.answer("🖥 <b>مدیریت سرورها/پنل‌ها و پلن‌های فروش:</b>", reply_markup=kb)
+    await message.answer("🛒 <b>بخش فروشگاه</b>\nلطفاً یک گزینه را انتخاب کنید:", reply_markup=kb)
 
+@dp.callback_query(F.data == "shop_servers")
+async def shop_servers_sub(call: CallbackQuery):
+    await call.answer()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ افزودن پنل/سرور جدید", callback_data="admin_add_panel"),
+         InlineKeyboardButton(text="🖥 لیست سرورها", callback_data="admin_list_panels")]
+    ])
+    await call.message.edit_text("🖥 <b>مدیریت سرورهای متصل به فروشگاه:</b>", reply_markup=kb)
+
+@dp.callback_query(F.data == "shop_discounts")
+async def shop_discounts_sub(call: CallbackQuery):
+    await call.answer()
+    async with aiosqlite.connect(DB_NAME) as db:
+        rows = await (await db.execute("SELECT code, percent, max_uses, used_count FROM discounts")).fetchall()
+    txt = "🎁 <b>کدهای تخفیف فعال:</b>\n\n"
+    btns = [[InlineKeyboardButton(text="➕ ساخت کد تخفیف جدید", callback_data="add_disc_code")]]
+    for r in rows:
+        txt += f"🔹 <code>{r[0]}</code> | <b>{r[1]}%</b> تخفیف ({r[3]}/{r[2]} استفاده)\n"
+        btns.append([InlineKeyboardButton(text=f"❌ حذف کد {r[0]}", callback_data=f"deldisc_{r[0]}")])
+    await call.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
+
+@dp.callback_query(F.data == "add_disc_code")
+async def ask_disc_code(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("نام کد تخفیف را به انگلیسی وارد کنید (مثلاً: <code>OFF20</code>):")
+    await state.set_state(AddDiscountState.code)
+
+@dp.message(AddDiscountState.code)
+async def get_disc_code(message: Message, state: FSMContext):
+    await state.update_data(code=message.text.strip().upper())
+    await message.answer("درصد تخفیف را وارد کنید (عدد بین 1 تا 100):")
+    await state.set_state(AddDiscountState.percent)
+
+@dp.message(AddDiscountState.percent)
+async def get_disc_pct(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    await state.update_data(pct=int(message.text))
+    await message.answer("حداکثر تعداد دفعات مجاز استفاده را وارد کنید (مثلاً <code>50</code>):")
+    await state.set_state(AddDiscountState.max_uses)
+
+@dp.message(AddDiscountState.max_uses)
+async def save_disc_code(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    data = await state.get_data()
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("INSERT OR REPLACE INTO discounts (code, percent, max_uses, used_count) VALUES (?, ?, ?, 0)", (data["code"], data["pct"], int(message.text)))
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ کد تخفیف <code>{data['code']}</code> با {data['pct']}% تخفیف ساخته شد.", reply_markup=admin_reply_menu())
+
+@dp.callback_query(F.data.startswith("deldisc_"))
+async def del_disc_code(call: CallbackQuery):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM discounts WHERE code = ?", (call.data.split("_")[1],))
+        await db.commit()
+    await call.answer("✅ کد تخفیف حذف شد.")
+    await shop_discounts_sub(call)
+
+# --- افزودن پنل / پلن / بسته تمدید ---
 @dp.callback_query(F.data == "admin_add_panel")
 async def start_add_panel(call: CallbackQuery, state: FSMContext):
     await call.answer()
@@ -610,7 +1122,7 @@ async def panel_pass_step(message: Message, state: FSMContext):
         await db.execute("INSERT INTO panels (name, panel_type, url, username, password) VALUES (?, ?, ?, ?, ?)", (pname, ptype, purl, data["username"], message.text))
         await db.commit()
     await state.clear()
-    await message.answer(f"✅ <b>پنل جدید ثبت شد!</b>\n📌 نام: {pname}\n🌐 آدرس: <code>{purl}</code>")
+    await message.answer(f"✅ <b>پنل جدید ثبت شد!</b>\n📌 نام: {pname}\n🌐 آدرس: <code>{purl}</code>", reply_markup=admin_reply_menu())
 
 @dp.callback_query(F.data == "admin_list_panels")
 async def list_panels(call: CallbackQuery):
@@ -662,43 +1174,35 @@ async def plan_title_step(message: Message, state: FSMContext):
 
 @dp.message(AddPlanState.price)
 async def plan_price_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(price=int(message.text))
     await message.answer("4️⃣ <b>تایم پنل (به روز)</b> را وارد کنید (<code>0</code> = نامحدود):")
     await state.set_state(AddPlanState.days)
 
 @dp.message(AddPlanState.days)
 async def plan_days_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(days=int(message.text))
     await message.answer("5️⃣ <b>حجم پنل (به گیگابایت)</b> را وارد کنید (<code>0</code> = نامحدود):")
     await state.set_state(AddPlanState.volume_gb)
 
 @dp.message(AddPlanState.volume_gb)
 async def plan_volume_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(volume_gb=int(message.text))
     await message.answer("6️⃣ <b>محدودیت تعداد یوزر پنل</b> را وارد کنید (<code>0</code> = نامحدود):")
     await state.set_state(AddPlanState.user_limit)
 
 @dp.message(AddPlanState.user_limit)
 async def plan_user_limit_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     data = await state.get_data()
     ulimit = int(message.text)
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("INSERT INTO plans (panel_id, title, price, days, volume_gb, user_limit) VALUES (?, ?, ?, ?, ?, ?)", (data["panel_id"], data["title"], data["price"], data["days"], data["volume_gb"], ulimit))
         await db.commit()
     await state.clear()
-    await message.answer(f"✅ <b>پلن جدید ایجاد شد!</b>\n📌 {data['title']} | {data['price']:,} تومان\n⏳ {fmt_val(data['days'], 'روز')} | 📊 {fmt_val(data['volume_gb'], 'گیگ')} | 👥 {fmt_val(ulimit, 'کاربر')}")
+    await message.answer(f"✅ <b>پلن جدید ایجاد شد!</b>\n📌 {data['title']} | {data['price']:,} تومان", reply_markup=admin_reply_menu())
 
 @dp.callback_query(F.data == "admin_list_plans")
 async def list_plans(call: CallbackQuery):
@@ -739,7 +1243,7 @@ async def start_add_rpack(call: CallbackQuery, state: FSMContext):
 async def rpack_panel_step(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await state.update_data(panel_id=call.data.split("_")[1])
-    await call.message.edit_text("2️⃣ <b>عنوان بسته تمدید</b> را وارد کنید (مثلاً: افزایش ۵۰ گیگ حجم یا تبدیل به ۳۰ روز نامحدود ۱۰ کاربر):")
+    await call.message.edit_text("2️⃣ <b>عنوان بسته تمدید</b> را وارد کنید:")
     await state.set_state(AddRenewPackState.title)
 
 @dp.message(AddRenewPackState.title)
@@ -750,43 +1254,35 @@ async def rpack_title_step(message: Message, state: FSMContext):
 
 @dp.message(AddRenewPackState.price)
 async def rpack_price_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(price=int(message.text))
-    await message.answer("4️⃣ <b>تایم تمدید (به روز)</b> را وارد کنید (<code>0</code> = بدون تغییر/نامحدود):")
+    await message.answer("4️⃣ <b>تایم تمدید (به روز)</b> را وارد کنید (<code>0</code> = نامحدود):")
     await state.set_state(AddRenewPackState.days)
 
 @dp.message(AddRenewPackState.days)
 async def rpack_days_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(days=int(message.text))
-    await message.answer("5️⃣ <b>حجم تمدید (به گیگابایت)</b> را وارد کنید (<code>0</code> = نامحدود / تبدیل به یوزری):")
+    await message.answer("5️⃣ <b>حجم تمدید (به گیگابایت)</b> را وارد کنید (<code>0</code> = تبدیل به یوزری نامحدود):")
     await state.set_state(AddRenewPackState.volume_gb)
 
 @dp.message(AddRenewPackState.volume_gb)
 async def rpack_vol_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     await state.update_data(volume_gb=int(message.text))
-    await message.answer("6️⃣ <b>تعداد یوزر</b> را وارد کنید (<code>0</code> = نامحدود / تبدیل به حجمی):")
+    await message.answer("6️⃣ <b>تعداد یوزر</b> را وارد کنید (<code>0</code> = تبدیل به حجمی):")
     await state.set_state(AddRenewPackState.user_limit)
 
 @dp.message(AddRenewPackState.user_limit)
 async def rpack_ulimit_step(message: Message, state: FSMContext):
-    if not message.text.isdigit():
-        await message.answer("❌ فقط عدد وارد کنید:")
-        return
+    if not message.text.isdigit(): return
     data = await state.get_data()
     ulimit = int(message.text)
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("INSERT INTO renew_packs (panel_id, title, price, days, volume_gb, user_limit) VALUES (?, ?, ?, ?, ?, ?)", (data["panel_id"], data["title"], data["price"], data["days"], data["volume_gb"], ulimit))
         await db.commit()
     await state.clear()
-    await message.answer(f"✅ <b>بسته تمدید جدید ایجاد شد!</b>\n📌 {data['title']} | {data['price']:,} تومان\n⏳ {fmt_val(data['days'], 'روز')} | 📊 {fmt_val(data['volume_gb'], 'گیگ')} | 👥 {fmt_val(ulimit, 'کاربر')}")
+    await message.answer(f"✅ <b>بسته تمدید جدید ایجاد شد!</b>\n📌 {data['title']}", reply_markup=admin_reply_menu())
 
 @dp.callback_query(F.data == "admin_list_rpacks")
 async def list_rpacks(call: CallbackQuery):
@@ -797,7 +1293,7 @@ async def list_rpacks(call: CallbackQuery):
         return
     await call.answer()
     buttons = []
-    text = "🔄 <b>لیست بسته‌های تمدید و تبدیل:</b>\n\n"
+    text = "🔄 <b>لیست بسته‌های تمدید:</b>\n\n"
     for r in rows:
         text += f"🔹 <b>{r[1]}</b> ({r[2]:,} تومان)\n   ⏳ {fmt_val(r[3], 'روز')} | 📊 {fmt_val(r[4], 'گیگ')} | 👥 {fmt_val(r[5], 'کاربر')}\n"
         buttons.append([InlineKeyboardButton(text=f"❌ حذف بسته: {r[1]}", callback_data=f"delrpack_{r[0]}")])
@@ -810,6 +1306,243 @@ async def delete_rpack(call: CallbackQuery):
         await db.commit()
     await call.answer("✅ بسته تمدید حذف شد.")
     await list_rpacks(call)
+
+# ==========================================
+# 5. تنظیمات مالی (مطابق تصویر)
+# ==========================================
+@dp.message(F.text == "💳 تنظیمات مالی")
+async def fin_settings_menu(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    cfg = config.get_cfg()
+    st_icon = "✅ فعال" if cfg.get("CARD_ACTIVE", True) else "🔴 خاموش"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💳 کارت به کارت", callback_data="fin_card_info"),
+         InlineKeyboardButton(text=st_icon, callback_data="fin_card_toggle"),
+         InlineKeyboardButton(text="⚙️ تنظیمات", callback_data="fin_card_info")]
+    ])
+    await message.answer("💳 <b>تنظیمات مالی</b>\n\nاز لیست زیر روش پرداختی که می‌خواهید تنظیم کنید را انتخاب کنید:", reply_markup=kb)
+
+@dp.callback_query(F.data == "fin_card_toggle")
+async def toggle_card_method(call: CallbackQuery):
+    cfg = config.get_cfg()
+    cfg["CARD_ACTIVE"] = not cfg.get("CARD_ACTIVE", True)
+    config.save_cfg(cfg)
+    await call.answer("وضعیت درگاه کارت به کارت تغییر کرد.")
+    await call.message.delete()
+    await fin_settings_menu(call.message)
+
+@dp.callback_query(F.data == "fin_card_info")
+async def view_card_gateway(call: CallbackQuery):
+    await call.answer()
+    cfg = config.get_cfg()
+    txt = (
+        f"💳 <b>تنظیمات درگاه فروش من</b>\n\n"
+        f"این شماره کارت به مشتریان شما نمایش داده می‌شود (برای شارژ کیف پول توسط آن‌ها).\n\n"
+        f"💳 شماره کارت فعلی: <code>{cfg.get('CARD_NUMBER')}</code>\n"
+        f"👤 نام دارنده: <b>{cfg.get('CARD_HOLDER')}</b>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✏️ ثبت/ویرایش شماره کارت", callback_data="edit_card_step")]
+    ])
+    await call.message.edit_text(txt, reply_markup=kb)
+
+@dp.callback_query(F.data == "edit_card_step")
+async def ask_card_num(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("💳 <b>شماره کارت خود</b> را وارد کنید:")
+    await state.set_state(AdminSearchState.card_num)
+
+@dp.message(AdminSearchState.card_num)
+async def get_card_num(message: Message, state: FSMContext):
+    await state.update_data(cnum=message.text.strip())
+    await message.answer("👤 <b>نام دارنده کارت</b> را وارد کنید:")
+    await state.set_state(AdminSearchState.card_holder)
+
+@dp.message(AdminSearchState.card_holder)
+async def save_card_all(message: Message, state: FSMContext):
+    data = await state.get_data()
+    cfg = config.get_cfg()
+    cfg["CARD_NUMBER"] = data["cnum"]
+    cfg["CARD_HOLDER"] = message.text.strip()
+    config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ اطلاعات درگاه فروش شما ذخیره شد.", reply_markup=admin_reply_menu())
+
+# ==========================================
+# 6. تنظیمات دکمه‌ها، متن‌ها، کانال، سیستم و ادمین‌ها
+# ==========================================
+@dp.message(F.text == "⚙️ تنظیمات دکمه‌ها")
+async def btn_settings_menu(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    cfg = config.get_cfg()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"1. {cfg['BTN_BUY']}", callback_data="ebtn_BTN_BUY"),
+         InlineKeyboardButton(text=f"2. {cfg['BTN_MANAGE']}", callback_data="ebtn_BTN_MANAGE")],
+        [InlineKeyboardButton(text=f"3. {cfg['BTN_CHARGE']}", callback_data="ebtn_BTN_CHARGE"),
+         InlineKeyboardButton(text=f"4. {cfg['BTN_TARIFF']}", callback_data="ebtn_BTN_TARIFF")],
+        [InlineKeyboardButton(text=f"5. {cfg['BTN_SUPPORT']}", callback_data="ebtn_BTN_SUPPORT"),
+         InlineKeyboardButton(text=f"6. {cfg['BTN_PROFILE']}", callback_data="ebtn_BTN_PROFILE")],
+        [InlineKeyboardButton(text=f"7. {cfg['BTN_HELP']}", callback_data="ebtn_BTN_HELP"),
+         InlineKeyboardButton(text=f"8. {cfg['BTN_REF']}", callback_data="ebtn_BTN_REF")],
+        [InlineKeyboardButton(text=f"9. {cfg['BTN_TEST']}", callback_data="ebtn_BTN_TEST")]
+    ])
+    await message.answer("⚙️ <b>تنظیمات دکمه‌های منوی مشتری</b>\n\nروی هر دکمه کلیک کنید تا نام جدید آن را وارد کنید:", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("ebtn_"))
+async def ask_btn_new_name(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    bkey = call.data.split("_", 1)[1]
+    await state.update_data(bkey=bkey)
+    await call.message.edit_text("✏️ نام جدید دکمه را همراه با ایموجی ارسال کنید:")
+    await state.set_state(AdminSearchState.edit_btn_val)
+
+@dp.message(AdminSearchState.edit_btn_val)
+async def save_btn_new_name(message: Message, state: FSMContext):
+    data = await state.get_data()
+    cfg = config.get_cfg()
+    cfg[data["bkey"]] = message.text.strip()
+    config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ نام دکمه با موفقیت تغییر کرد.", reply_markup=admin_reply_menu())
+
+@dp.message(F.text == "📜 تنظیمات متن")
+async def text_center_menu(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🏠 شروع و خوش‌آمدگویی", callback_data="etxt_START_TEXT")],
+        [InlineKeyboardButton(text="🛒 فروشگاه و خرید", callback_data="etxt_BUY_TEXT")],
+        [InlineKeyboardButton(text="💰 متن تعرفه‌ها", callback_data="etxt_TARIFF_TEXT")],
+        [InlineKeyboardButton(text="🧩 متن راهنما", callback_data="etxt_HELP_TEXT")],
+        [InlineKeyboardButton(text="☎️ آیدی پشتیبانی", callback_data="etxt_SUPPORT_ID")]
+    ])
+    await message.answer("📜 <b>مرکز متن‌های ربات</b>\n\nاز اینجا می‌توانید متن پیام‌های ربات را تغییر دهید (در متن شروع می‌توانید از <code>{name}</code> استفاده کنید):", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("etxt_"))
+async def ask_txt_new_val(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    tkey = call.data.split("_", 1)[1]
+    await state.update_data(tkey=tkey)
+    await call.message.edit_text("✍️ متن جدید را ارسال کنید:")
+    await state.set_state(AdminSearchState.edit_txt_val)
+
+@dp.message(AdminSearchState.edit_txt_val)
+async def save_txt_new_val(message: Message, state: FSMContext):
+    data = await state.get_data()
+    cfg = config.get_cfg()
+    cfg[data["tkey"]] = message.text
+    config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ متن مورد نظر ذخیره شد.", reply_markup=admin_reply_menu())
+
+@dp.message(F.text == "📢 تنظیمات کانال")
+async def ch_center_menu(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    cfg = config.get_cfg()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📥 کانال عضویت اجباری", callback_data="set_join_ch"),
+         InlineKeyboardButton(text="📤 کانال گزارش", callback_data="set_log_ch")]
+    ])
+    await message.answer(
+        f"📢 <b>تنظیمات کانال</b>\n\n"
+        f"📥 کانال عضویت: <b>{cfg.get('CHANNEL_ID') or 'غیرفعال'}</b>\n"
+        f"📤 کانال گزارش: <b>{cfg.get('LOG_CHANNEL_ID') or 'غیرفعال'}</b>\n\n"
+        f"یکی از گزینه‌های زیر را انتخاب کنید:",
+        reply_markup=kb
+    )
+
+@dp.callback_query(F.data == "set_join_ch")
+async def ask_join_ch(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("یوزرنیم کانال عضویت اجباری را با @ وارد کنید (برای غیرفعال کردن عدد <code>0</code> بفرستید):")
+    await state.set_state(AdminSearchState.join_channel)
+
+@dp.message(AdminSearchState.join_channel)
+async def save_join_ch(message: Message, state: FSMContext):
+    cfg = config.get_cfg()
+    cfg["CHANNEL_ID"] = "" if message.text.strip() == "0" else message.text.strip()
+    config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ کانال عضویت ذخیره شد.", reply_markup=admin_reply_menu())
+
+@dp.callback_query(F.data == "set_log_ch")
+async def ask_log_ch(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("آیدی عددی کانال گزارش (مثلاً <code>-100123456789</code>) یا یوزرنیم را بفرستید (<code>0</code> = غیرفعال):")
+    await state.set_state(AdminSearchState.log_channel)
+
+@dp.message(AdminSearchState.log_channel)
+async def save_log_ch(message: Message, state: FSMContext):
+    cfg = config.get_cfg()
+    cfg["LOG_CHANNEL_ID"] = "" if message.text.strip() == "0" else message.text.strip()
+    config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ کانال گزارش ذخیره شد.", reply_markup=admin_reply_menu())
+
+@dp.message(F.text == "🛡 تنظیمات سیستم")
+async def sys_settings_menu(message: Message):
+    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
+    cfg = config.get_cfg()
+    ph_st = "✅ فعال" if cfg.get("AUTH_PHONE_REQUIRED") else "🔴 غیرفعال"
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🔐 احراز هویت شماره تماس: {ph_st}", callback_data="toggle_phone_auth")]
+    ])
+    await message.answer("🛡 <b>تنظیمات سیستم</b>\n\nاز این بخش می‌توانید تنظیمات امنیتی و احراز هویت کاربران را مدیریت کنید:", reply_markup=kb)
+
+@dp.callback_query(F.data == "toggle_phone_auth")
+async def toggle_ph_auth(call: CallbackQuery):
+    cfg = config.get_cfg()
+    cfg["AUTH_PHONE_REQUIRED"] = not cfg.get("AUTH_PHONE_REQUIRED", False)
+    config.save_cfg(cfg)
+    await call.answer("تنظیمات احراز هویت تغییر کرد.")
+    await call.message.delete()
+    await sys_settings_menu(call.message)
+
+@dp.message(F.text == "👮‍♂️ بخش ادمین‌ها")
+async def admins_manage(message: Message):
+    cfg = config.get_cfg()
+    if message.from_user.id not in cfg["ADMINS"]: return
+    txt = "👮‍♂️ <b>لیست ادمین‌های ربات:</b>\n\n" + "\n".join([f"🔹 <code>{a}</code>" for a in cfg["ADMINS"]])
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ افزودن ادمین همکار", callback_data="add_bot_admin"),
+         InlineKeyboardButton(text="➖ حذف ادمین", callback_data="del_bot_admin")]
+    ])
+    await message.answer(txt, reply_markup=kb)
+
+@dp.callback_query(F.data == "add_bot_admin")
+async def ask_new_admin(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("آیدی عددی ادمین همکار جدید را ارسال کنید:")
+    await state.set_state(AdminSearchState.add_admin)
+
+@dp.message(AdminSearchState.add_admin)
+async def save_new_admin(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    cfg = config.get_cfg()
+    nid = int(message.text)
+    if nid not in cfg["ADMINS"]:
+        cfg["ADMINS"].append(nid)
+        config.save_cfg(cfg)
+    await state.clear()
+    await message.answer("✅ ادمین جدید اضافه شد.", reply_markup=admin_reply_menu())
+
+@dp.callback_query(F.data == "del_bot_admin")
+async def ask_del_admin(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await call.message.edit_text("آیدی عددی ادمینی که می‌خواهید حذف شود را بفرستید:")
+    await state.set_state(AdminSearchState.del_admin)
+
+@dp.message(AdminSearchState.del_admin)
+async def run_del_admin(message: Message, state: FSMContext):
+    if not message.text.isdigit(): return
+    cfg = config.get_cfg()
+    did = int(message.text)
+    if did in cfg["ADMINS"] and len(cfg["ADMINS"]) > 1:
+        cfg["ADMINS"].remove(did)
+        config.save_cfg(cfg)
+        await message.answer("✅ ادمین حذف شد.", reply_markup=admin_reply_menu())
+    else:
+        await message.answer("❌ امکان حذف این ادمین وجود ندارد.", reply_markup=admin_reply_menu())
+    await state.clear()
 
 @dp.message(F.text == "🧪 تنظیمات تست")
 async def test_settings_menu(message: Message):
@@ -836,7 +1569,7 @@ async def toggle_test(call: CallbackQuery):
     cfg = config.get_cfg()
     cfg["TEST_ENABLED"] = not cfg.get("TEST_ENABLED", False)
     config.save_cfg(cfg)
-    await call.answer(f"وضعیت تست تغییر کرد: {'فعال' if cfg['TEST_ENABLED'] else 'غیرفعال'}")
+    await call.answer("وضعیت تست تغییر کرد.")
     await call.message.delete()
     await test_settings_menu(call.message)
 
@@ -863,9 +1596,9 @@ async def save_test_panel(call: CallbackQuery):
 async def ask_test_hours(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await call.message.edit_text("مدت زمان تست را به <b>ساعت</b> وارد کنید (مثلاً <code>24</code>):")
-    await state.set_state(AdminSettingsState.test_hours)
+    await state.set_state(AdminSearchState.test_hours)
 
-@dp.message(AdminSettingsState.test_hours)
+@dp.message(AdminSearchState.test_hours)
 async def save_test_hours(message: Message, state: FSMContext):
     if not message.text.isdigit(): return
     cfg = config.get_cfg()
@@ -878,9 +1611,9 @@ async def save_test_hours(message: Message, state: FSMContext):
 async def ask_test_vol(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await call.message.edit_text("حجم تست را به <b>گیگابایت</b> وارد کنید (مثلاً <code>1</code>):")
-    await state.set_state(AdminSettingsState.test_vol)
+    await state.set_state(AdminSearchState.test_vol)
 
-@dp.message(AdminSettingsState.test_vol)
+@dp.message(AdminSearchState.test_vol)
 async def save_test_vol(message: Message, state: FSMContext):
     if not message.text.isdigit(): return
     cfg = config.get_cfg()
@@ -889,29 +1622,14 @@ async def save_test_vol(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ حجم تست ذخیره شد.", reply_markup=admin_reply_menu())
 
-@dp.message(F.text == "💳 تنظیمات مالی")
-async def fin_settings(message: Message, state: FSMContext):
-    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    cfg = config.get_cfg()
-    await message.answer(f"💳 شماره کارت فعلی:\n<code>{cfg.get('CARD_NUMBER')}</code>\n\nشماره کارت و نام صاحب حساب جدید را ارسال کنید:")
-    await state.set_state(AdminSettingsState.card_info)
-
-@dp.message(AdminSettingsState.card_info)
-async def save_card_info(message: Message, state: FSMContext):
-    cfg = config.get_cfg()
-    cfg["CARD_NUMBER"] = message.text
-    config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ شماره کارت به‌روزرسانی شد.", reply_markup=admin_reply_menu())
-
 @dp.message(F.text == "👥 تنظیمات زیرمجموعه‌گیری")
 async def ref_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     cfg = config.get_cfg()
     await message.answer(f"🎁 پاداش فعلی هر دعوت: <b>{cfg.get('REF_BONUS', 0):,} تومان</b>\n\nمبلغ جدید پاداش زیرمجموعه‌گیری (به تومان) را وارد کنید (<code>0</code> = غیرفعال):")
-    await state.set_state(AdminSettingsState.ref_bonus)
+    await state.set_state(AdminSearchState.ref_bonus)
 
-@dp.message(AdminSettingsState.ref_bonus)
+@dp.message(AdminSearchState.ref_bonus)
 async def save_ref_bonus(message: Message, state: FSMContext):
     if not message.text.isdigit(): return
     cfg = config.get_cfg()
@@ -920,73 +1638,12 @@ async def save_ref_bonus(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ مبلغ پاداش زیرمجموعه‌گیری ذخیره شد.", reply_markup=admin_reply_menu())
 
-@dp.message(F.text == "📢 تنظیمات کانال")
-async def ch_settings(message: Message, state: FSMContext):
-    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    cfg = config.get_cfg()
-    await message.answer(f"📢 کانال فعلی: <b>{cfg.get('CHANNEL_ID') or 'تنظیم نشده'}</b>\n\nیوزرنیم کانال را با @ وارد کنید (برای غیرفعال کردن عدد <code>0</code> بفرستید):")
-    await state.set_state(AdminSettingsState.channel_id)
-
-@dp.message(AdminSettingsState.channel_id)
-async def save_ch_id(message: Message, state: FSMContext):
-    cfg = config.get_cfg()
-    cfg["CHANNEL_ID"] = "" if message.text.strip() == "0" else message.text.strip()
-    config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ تنظیمات کانال ذخیره شد.", reply_markup=admin_reply_menu())
-
-@dp.message(F.text == "📜 تنظیمات متن")
-async def text_settings(message: Message, state: FSMContext):
-    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    await message.answer("متن خوش‌آمدگویی استارت را ارسال کنید:")
-    await state.set_state(AdminSettingsState.start_text)
-
-@dp.message(AdminSettingsState.start_text)
-async def save_start_txt(message: Message, state: FSMContext):
-    cfg = config.get_cfg()
-    cfg["START_TEXT"] = message.text
-    config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ متن خوش‌آمدگویی ذخیره شد.", reply_markup=admin_reply_menu())
-
 @dp.message(F.text == "📚 بخش راهنما")
 async def edit_help_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     await message.answer("متن جدید «🧩 راهنما» را ارسال کنید:")
-    await state.set_state(AdminSettingsState.help_text)
-
-@dp.message(AdminSettingsState.help_text)
-async def save_help_txt(message: Message, state: FSMContext):
-    cfg = config.get_cfg()
-    cfg["HELP_TEXT"] = message.text
-    config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ متن راهنما ذخیره شد.", reply_markup=admin_reply_menu())
-
-@dp.message(F.text == "👮‍♂️ بخش ادمین‌ها")
-async def admins_manage(message: Message):
-    cfg = config.get_cfg()
-    if message.from_user.id not in cfg["ADMINS"]: return
-    txt = "👮‍♂️ <b>لیست ادمین‌های ربات:</b>\n\n" + "\n".join([f"🔹 <code>{a}</code>" for a in cfg["ADMINS"]])
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ افزودن ادمین جدید", callback_data="add_bot_admin")]])
-    await message.answer(txt, reply_markup=kb)
-
-@dp.callback_query(F.data == "add_bot_admin")
-async def ask_new_admin(call: CallbackQuery, state: FSMContext):
-    await call.answer()
-    await call.message.edit_text("آیدی عددی ادمین جدید را ارسال کنید:")
-    await state.set_state(AdminSettingsState.add_admin_id)
-
-@dp.message(AdminSettingsState.add_admin_id)
-async def save_new_admin(message: Message, state: FSMContext):
-    if not message.text.isdigit(): return
-    cfg = config.get_cfg()
-    nid = int(message.text)
-    if nid not in cfg["ADMINS"]:
-        cfg["ADMINS"].append(nid)
-        config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ ادمین جدید اضافه شد.", reply_markup=admin_reply_menu())
+    await state.update_data(tkey="HELP_TEXT")
+    await state.set_state(AdminSearchState.edit_txt_val)
 
 @dp.message(F.text == "📨 ارسال پیام")
 async def send_msg_menu(message: Message):
@@ -1001,9 +1658,9 @@ async def send_msg_menu(message: Message):
 async def start_bcast(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await call.message.edit_text("پیام خود را برای ارسال به همه کاربران بفرستید:")
-    await state.set_state(AdminSettingsState.broadcast_msg)
+    await state.set_state(AdminSearchState.broadcast_msg)
 
-@dp.message(AdminSettingsState.broadcast_msg)
+@dp.message(AdminSearchState.broadcast_msg)
 async def run_bcast(message: Message, state: FSMContext):
     await state.clear()
     async with aiosqlite.connect(DB_NAME) as db:
@@ -1020,16 +1677,16 @@ async def run_bcast(message: Message, state: FSMContext):
 async def start_direct(call: CallbackQuery, state: FSMContext):
     await call.answer()
     await call.message.edit_text("آیدی عددی کاربر مقصد را وارد کنید:")
-    await state.set_state(AdminSettingsState.direct_user_id)
+    await state.set_state(AdminSearchState.direct_uid)
 
-@dp.message(AdminSettingsState.direct_user_id)
+@dp.message(AdminSearchState.direct_uid)
 async def get_direct_uid(message: Message, state: FSMContext):
     if not message.text.isdigit(): return
     await state.update_data(uid=int(message.text))
     await message.answer("متن پیام خود را ارسال کنید:")
-    await state.set_state(AdminSettingsState.direct_msg)
+    await state.set_state(AdminSearchState.direct_msg)
 
-@dp.message(AdminSettingsState.direct_msg)
+@dp.message(AdminSearchState.direct_msg)
 async def send_direct_done(message: Message, state: FSMContext):
     data = await state.get_data()
     await state.clear()
@@ -1039,74 +1696,103 @@ async def send_direct_done(message: Message, state: FSMContext):
     except Exception as e:
         await message.answer(f"❌ ارسال ناموفق: {e}", reply_markup=admin_reply_menu())
 
-@dp.message(F.text == "👤 مدیریت کاربران و آمار")
-async def users_and_stats(message: Message, state: FSMContext):
-    if message.from_user.id not in config.get_cfg()["ADMINS"]: return
-    async with aiosqlite.connect(DB_NAME) as db:
-        u_count = (await (await db.execute("SELECT COUNT(*) FROM users")).fetchone())[0]
-        p_count = (await (await db.execute("SELECT COUNT(*) FROM panels")).fetchone())[0]
-        o_count = (await (await db.execute("SELECT COUNT(*) FROM orders")).fetchone())[0]
-    await message.answer(
-        f"📊 <b>آمار کلی ربات:</b>\n👥 کاربران: {u_count} | 🖥 پنل‌ها: {p_count} | 📦 سفارش‌ها: {o_count}\n\n"
-        f"برای تغییر موجودی یک کاربر، <b>آیدی عددی</b> او را بفرستید:"
-    )
-    await state.set_state(AdminSettingsState.user_target)
-
-@dp.message(AdminSettingsState.user_target)
-async def get_target_u(message: Message, state: FSMContext):
-    if not message.text.isdigit(): return
-    await state.update_data(tid=int(message.text))
-    await message.answer("مبلغ تغییر موجودی را وارد کنید (مثلاً 50000 یا -50000):")
-    await state.set_state(AdminSettingsState.user_bal)
-
-@dp.message(AdminSettingsState.user_bal)
-async def set_target_bal(message: Message, state: FSMContext):
-    data = await state.get_data()
-    try: ch = int(message.text)
-    except ValueError: return
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (ch, data["tid"]))
-        await db.commit()
-    await state.clear()
-    await message.answer("✅ موجودی کاربر تغییر کرد.", reply_markup=admin_reply_menu())
-
-@dp.message(F.text == "🛍 خرید پنل نمایندگی")
-async def buy_service(message: Message):
-    if not await check_sub(message.from_user.id): return
-    async with aiosqlite.connect(DB_NAME) as db:
-        plans = await (await db.execute("SELECT id, title, price FROM plans")).fetchall()
-    if not plans:
-        await message.answer("در حال حاضر پلنی برای فروش موجود نیست.")
+# ==========================================
+# 7. منوی مشتریان (با دکمه‌های داینامیک و کد تخفیف)
+# ==========================================
+@dp.message(F.text)
+async def handle_customer_buttons(message: Message, state: FSMContext):
+    if await is_user_banned(message.from_user.id):
+        await message.answer("⛔ حساب کاربری شما مسدود شده است.")
         return
-    buttons = [[InlineKeyboardButton(text=f"{p[1]} | {p[2]:,} تومان", callback_data=f"buyplan_{p[0]}")] for p in plans]
-    await message.answer("🛍 <b>لیست پلن‌های نمایندگی:</b>\nجهت مشاهده جزئیات و خرید روی پلن کلیک کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    cfg = config.get_cfg()
+    txt = message.text
 
-@dp.message(F.text == "💰 تعرفه ها")
-async def show_tariffs(message: Message):
-    if not await check_sub(message.from_user.id): return
-    async with aiosqlite.connect(DB_NAME) as db:
-        plans = await (await db.execute("SELECT title, price, days, volume_gb, user_limit FROM plans")).fetchall()
-    if not plans:
-        await message.answer("هنوز تعرفه‌ای ثبت نشده است.")
-        return
-    txt = "💰 <b>لیست تعرفه‌ها و مشخصات پنل‌های نمایندگی:</b>\n\n"
-    for p in plans:
-        txt += (
-            f"🔹 <b>{p[0]}</b>\n"
-            f"💳 قیمت: <b>{p[1]:,} تومان</b>\n"
-            f"⏳ زمان: {fmt_val(p[2], 'روز')} | 📊 حجم: {fmt_val(p[3], 'گیگ')} | 👥 یوزر: {fmt_val(p[4], 'کاربر')}\n"
-            f"〰️〰️〰️〰️〰️\n"
-        )
-    await message.answer(txt)
+    if txt == cfg.get("BTN_BUY", "🛍 خرید پنل نمایندگی"):
+        if not await check_sub(message.from_user.id): return
+        async with aiosqlite.connect(DB_NAME) as db:
+            plans = await (await db.execute("SELECT id, title, price FROM plans")).fetchall()
+        if not plans:
+            await message.answer("در حال حاضر پلنی برای فروش موجود نیست.")
+            return
+        buttons = [[InlineKeyboardButton(text=f"{p[1]} | {p[2]:,} تومان", callback_data=f"buyplan_{p[0]}_0")] for p in plans]
+        await message.answer(cfg.get("BUY_TEXT", "🛍 لیست پلن‌ها:"), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
+    elif txt == cfg.get("BTN_TARIFF", "💰 تعرفه ها"):
+        if not await check_sub(message.from_user.id): return
+        async with aiosqlite.connect(DB_NAME) as db:
+            plans = await (await db.execute("SELECT title, price, days, volume_gb, user_limit FROM plans")).fetchall()
+        if not plans:
+            await message.answer("هنوز تعرفه‌ای ثبت نشده است.")
+            return
+        out = cfg.get("TARIFF_TEXT", "💰 تعرفه‌ها:") + "\n\n"
+        for p in plans:
+            out += f"🔹 <b>{p[0]}</b>\n💳 قیمت: <b>{p[1]:,} تومان</b>\n⏳ زمان: {fmt_val(p[2], 'روز')} | 📊 حجم: {fmt_val(p[3], 'گیگ')} | 👥 یوزر: {fmt_val(p[4], 'کاربر')}\n〰️〰️〰️〰️〰️\n"
+        await message.answer(out)
+
+    elif txt == cfg.get("BTN_MANAGE", "📊 مدیریت پنل"):
+        async with aiosqlite.connect(DB_NAME) as db:
+            orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (message.from_user.id,))).fetchall()
+        if not orders:
+            await message.answer("❌ شما هنوز هیچ پنلی خریداری نکرده‌اید.")
+            return
+        kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
+        await message.answer("🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n👤 برای مشاهده اطلاعات روی نام کاربری کلیک کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+    elif txt == cfg.get("BTN_CHARGE", "💸 شارژ حساب"):
+        if not cfg.get("CARD_ACTIVE", True):
+            await message.answer("⚠️ در حال حاضر درگاه شارژ حساب غیرفعال است.")
+            return
+        async with aiosqlite.connect(DB_NAME) as db:
+            row = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
+        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💳 شارژ حساب (کارت به کارت)", callback_data="deposit_card")]])
+        await message.answer(f"💰 موجودی کیف پول شما: <b>{row[0]:,} تومان</b>", reply_markup=kb)
+
+    elif txt == cfg.get("BTN_SUPPORT", "☎️ پشتیبانی"):
+        await message.answer(f"جهت ارتباط با پشتیبانی به آیدی زیر پیام دهید:\n{cfg.get('SUPPORT_ID', '@Support')}")
+
+    elif txt == cfg.get("BTN_PROFILE", "👤 حساب کاربری"):
+        async with aiosqlite.connect(DB_NAME) as db:
+            row = await (await db.execute("SELECT balance, joined_at FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
+        await message.answer(f"👤 <b>اطلاعات حساب کاربری:</b>\n\n🆔 آیدی عددی: <code>{message.from_user.id}</code>\n💰 موجودی کیف پول: <b>{row[0]:,} تومان</b>\n📅 تاریخ عضویت: {row[1]}")
+
+    elif txt == cfg.get("BTN_HELP", "🧩 راهنما"):
+        await message.answer(cfg.get("HELP_TEXT", "راهنمایی تنظیم نشده است."))
+
+    elif txt == cfg.get("BTN_REF", "👥 زیرمجموعه‌گیری"):
+        me = await bot.get_me()
+        async with aiosqlite.connect(DB_NAME) as db:
+            cnt = (await (await db.execute("SELECT COUNT(*) FROM users WHERE invited_by = ?", (message.from_user.id,))).fetchone())[0]
+        link = f"https://t.me/{me.username}?start={message.from_user.id}"
+        await message.answer(f"👥 <b>سیستم زیرمجموعه‌گیری:</b>\n\n🎁 پاداش هر دعوت: <b>{cfg.get('REF_BONUS', 0):,} تومان</b>\n👤 دعوت‌های موفق شما: <b>{cnt} نفر</b>\n\n🔗 لینک اختصاصی شما:\n<code>{link}</code>")
+
+    elif txt == cfg.get("BTN_TEST", "🧪 دریافت پنل تست"):
+        if not await check_sub(message.from_user.id): return
+        if not cfg.get("TEST_ENABLED") or cfg.get("TEST_PANEL_ID", 0) == 0:
+            await message.answer("⚠️ در حال حاضر بخش دریافت تست غیرفعال است.")
+            return
+        async with aiosqlite.connect(DB_NAME) as db:
+            u = await (await db.execute("SELECT used_test FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
+        if u and u[0] == 1 and message.from_user.id not in cfg["ADMINS"]:
+            await message.answer("❌ شما قبلاً اشتراک تست رایگان خود را دریافت کرده‌اید.")
+            return
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✍️ وارد کردن نام دلخواه", callback_data="test_uname_custom")],
+            [InlineKeyboardButton(text="🎲 ساخت خودکار تست", callback_data="test_uname_auto")]
+        ])
+        await message.answer(f"🧪 <b>مشخصات اشتراک تست رایگان:</b>\n⏳ تایم: {fmt_val(cfg.get('TEST_HOURS', 24), 'ساعت')}\n📊 حجم: {fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگ')}\n\nنحوه ساخت را انتخاب کنید:", reply_markup=kb)
+
+# --- ادامه فرآیند خرید با کد تخفیف و یوزرنیم دلخواه ---
 @dp.callback_query(F.data.startswith("buyplan_"))
 async def confirm_buy_plan(call: CallbackQuery):
     await call.answer()
-    plan_id = call.data.split("_")[1]
+    _, plan_id_s, pct_s = call.data.split("_")
+    plan_id, disc_pct = int(plan_id_s), int(pct_s)
     async with aiosqlite.connect(DB_NAME) as db:
         plan = await (await db.execute("SELECT title, price, days, volume_gb, user_limit FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (call.from_user.id,))).fetchone()
     if not plan: return
+    final_price = int(plan[1] * (100 - disc_pct) / 100)
+    disc_line = f"🎁 تخفیف اعمال‌شده: <b>{disc_pct}%</b>\n" if disc_pct > 0 else ""
     text = (
         f"📦 <b>مشخصات پنل انتخابی:</b>\n\n"
         f"🔹 نام پلن: <b>{plan[0]}</b>\n"
@@ -1114,57 +1800,90 @@ async def confirm_buy_plan(call: CallbackQuery):
         f"📊 حجم پنل: <b>{fmt_val(plan[3], 'گیگابایت')}</b>\n"
         f"👥 محدودیت یوزر: <b>{fmt_val(plan[4], 'کاربر')}</b>\n"
         f"〰️〰️〰️〰️〰️\n"
-        f"💳 مبلغ قابل پرداخت: <b>{plan[1]:,} تومان</b>\n"
+        f"{disc_line}"
+        f"💳 مبلغ قابل پرداخت: <b>{final_price:,} تومان</b>\n"
         f"💰 موجودی فعلی شما: {user[0]:,} تومان\n\n"
         f"👇 <b>نحوه انتخاب نام کاربری (Username) پنل را مشخص کنید:</b>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✍️ وارد کردن نام کاربری دلخواه", callback_data=f"uname_custom_{plan_id}")],
-        [InlineKeyboardButton(text="🎲 ساخت خودکار (تصادفی)", callback_data=f"uname_auto_{plan_id}")]
+        [InlineKeyboardButton(text="✍️ وارد کردن نام کاربری دلخواه", callback_data=f"uname_custom_{plan_id}_{disc_pct}")],
+        [InlineKeyboardButton(text="🎲 ساخت خودکار (تصادفی)", callback_data=f"uname_auto_{plan_id}_{disc_pct}")],
+        [InlineKeyboardButton(text="🎁 اعمال کد تخفیف", callback_data=f"apply_disc_{plan_id}")]
     ])
     await call.message.edit_text(text, reply_markup=kb)
 
+@dp.callback_query(F.data.startswith("apply_disc_"))
+async def ask_buyer_disc(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    plan_id = int(call.data.split("_")[2])
+    await state.update_data(plan_id=plan_id)
+    await call.message.edit_text("🎁 <b>کد تخفیف</b> خود را وارد کنید:")
+    await state.set_state(BuyUserState.discount_code)
+
+@dp.message(BuyUserState.discount_code)
+async def check_buyer_disc(message: Message, state: FSMContext):
+    code = message.text.strip().upper()
+    data = await state.get_data()
+    plan_id = data["plan_id"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        d = await (await db.execute("SELECT percent, max_uses, used_count FROM discounts WHERE code = ?", (code,))).fetchone()
+        if not d or d[2] >= d[1]:
+            await message.answer("❌ کد تخفیف نامعتبر یا منقضی شده است.")
+            await state.clear()
+            return
+        await db.execute("UPDATE discounts SET used_count = used_count + 1 WHERE code = ?", (code,))
+        await db.commit()
+    await state.clear()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✍️ وارد کردن نام کاربری دلخواه", callback_data=f"uname_custom_{plan_id}_{d[0]}")],
+        [InlineKeyboardButton(text="🎲 ساخت خودکار (تصادفی)", callback_data=f"uname_auto_{plan_id}_{d[0]}")]
+    ])
+    await message.answer(f"✅ کد تخفیف <b>{d[0]}%</b> اعمال شد! حالا نحوه انتخاب نام کاربری را بزنید:", reply_markup=kb)
+
 @dp.callback_query(F.data.startswith("uname_custom_"))
 async def ask_custom_uname(call: CallbackQuery, state: FSMContext):
-    plan_id = call.data.split("_")[2]
+    _, _, plan_id_s, pct_s = call.data.split("_")
+    plan_id, disc_pct = int(plan_id_s), int(pct_s)
     async with aiosqlite.connect(DB_NAME) as db:
         plan = await (await db.execute("SELECT price FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (call.from_user.id,))).fetchone()
-    if user[0] < plan[0]:
+    final_price = int(plan[0] * (100 - disc_pct) / 100)
+    if user[0] < final_price:
         await call.answer("❌ موجودی حساب شما کافی نیست! ابتدا حساب را شارژ کنید.", show_alert=True)
         return
     await call.answer()
-    await state.update_data(plan_id=plan_id)
-    await call.message.edit_text("✍️ <b>نام کاربری (Username) دلخواه</b> خود را به انگلیسی وارد کنید (حداقل ۳ حرف، فقط حروف انگلیسی و اعداد):\nمثال: <code>ali_vpn</code>")
+    await state.update_data(plan_id=plan_id, disc_pct=disc_pct)
+    await call.message.edit_text("✍️ <b>نام کاربری (Username) دلخواه</b> خود را به انگلیسی وارد کنید (حداقل ۳ حرف):\nمثال: <code>ali_vpn</code>")
     await state.set_state(BuyUserState.custom_username)
 
 @dp.message(BuyUserState.custom_username)
 async def receive_custom_uname(message: Message, state: FSMContext):
     data = await state.get_data()
     custom_u = message.text.strip()
-    if not custom_u.isalnum() and "_" not in custom_u or len(custom_u) < 3:
-        await message.answer("❌ نام کاربری نامعتبر است! فقط حروف انگلیسی، اعداد و زیرخط (_) مجاز است (حداقل ۳ کاراکتر):")
+    if (not custom_u.isalnum() and "_" not in custom_u) or len(custom_u) < 3:
+        await message.answer("❌ نام کاربری نامعتبر است! فقط حروف انگلیسی و اعداد مجاز است:")
         return
     await state.clear()
-    await execute_panel_purchase(message, message.from_user.id, data["plan_id"], custom_u)
+    await execute_panel_purchase(message, message.from_user.id, data["plan_id"], custom_u, data.get("disc_pct", 0))
 
 @dp.callback_query(F.data.startswith("uname_auto_"))
 async def run_auto_uname(call: CallbackQuery):
-    plan_id = call.data.split("_")[2]
+    _, _, plan_id_s, pct_s = call.data.split("_")
     await call.answer()
-    await execute_panel_purchase(call.message, call.from_user.id, plan_id, None, is_edit=True)
+    await execute_panel_purchase(call.message, call.from_user.id, int(plan_id_s), None, int(pct_s), is_edit=True)
 
-async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_edit=False):
+async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, disc_pct=0, is_edit=False):
     async with aiosqlite.connect(DB_NAME) as db:
         plan = await (await db.execute("SELECT title, price, panel_id, days, volume_gb, user_limit FROM plans WHERE id = ?", (plan_id,))).fetchone()
         user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))).fetchone()
         panel = await (await db.execute("SELECT name, panel_type, url, username, password FROM panels WHERE id = ?", (plan[2],))).fetchone()
 
+        final_price = int(plan[1] * (100 - disc_pct) / 100)
         if not panel:
             await msg_obj.answer("❌ پنل متصل به این پلن یافت نشد!")
             return
-        if user[0] < plan[1]:
-            await msg_obj.answer("❌ موجودی حساب شما کافی نیست! ابتدا از بخش «💸 شارژ حساب» اقدام کنید.")
+        if user[0] < final_price:
+            await msg_obj.answer("❌ موجودی حساب شما کافی نیست!")
             return
 
         wait_txt = "⏳ <b>در حال ساخت پنل اختصاصی شما در سرور... لطفاً صبر کنید.</b>"
@@ -1179,7 +1898,7 @@ async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_
             await status_msg.edit_text(f"❌ <b>خطا در ساخت پنل:</b>\n<code>{res}</code>\n\nمبلغی از حساب شما کسر نشد.")
             return
 
-        new_balance = user[0] - plan[1]
+        new_balance = user[0] - final_price
         await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, user_id))
         order_details = (
             f"📌 پنل: <b>{panel[0]}</b> ({plan[0]})\n"
@@ -1189,41 +1908,181 @@ async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_
             f"⏳ تایم: {fmt_val(plan[3], 'روز')} | 📊 حجم: {fmt_val(plan[4], 'گیگ')} | 👥 یوزر: {fmt_val(plan[5], 'کاربر')}"
         )
         exp_ts = int(time.time()) + (int(plan[3]) * 86400) if int(plan[3]) > 0 else 0
-        await db.execute("INSERT INTO orders (user_id, plan_id, panel_id, admin_username, expire_ts, details) VALUES (?, ?, ?, ?, ?, ?)", (user_id, plan_id, plan[2], res["username"], exp_ts, order_details))
+        await db.execute(
+            "INSERT INTO orders (user_id, plan_id, panel_id, admin_username, admin_password, price_paid, expire_ts, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, plan_id, plan[2], res["username"], res["password"], final_price, exp_ts, order_details)
+        )
         await db.commit()
 
     await status_msg.edit_text(f"🎉 <b>پنل اختصاصی شما با موفقیت ساخته شد!</b>\n\n{order_details}\n\n💰 موجودی باقیمانده: {new_balance:,} تومان")
+    log_txt = f"🔔 <b>فروش موفق!</b>\n👤 خریدار: <code>{user_id}</code>\n💳 مبلغ: {final_price:,} ت\n{order_details}"
+    await send_log(log_txt)
     for admin in config.get_cfg()["ADMINS"]:
         try:
-            await bot.send_message(admin, f"🔔 <b>فروش موفق!</b>\n👤 خریدار: <code>{user_id}</code>\n{order_details}")
+            await bot.send_message(admin, log_txt)
         except Exception: pass
 
-@dp.message(F.text == "🧪 دریافت پنل تست")
-async def get_test_panel(message: Message, state: FSMContext):
-    if not await check_sub(message.from_user.id): return
-    cfg = config.get_cfg()
-    if not cfg.get("TEST_ENABLED") or cfg.get("TEST_PANEL_ID", 0) == 0:
-        await message.answer("⚠️ در حال حاضر بخش دریافت تست غیرفعال است یا پنلی برای تست تنظیم نشده.")
-        return
-
+# --- مدیریت پنل‌های مشتری (دکمه‌ای + تمدید/تبدیل + تغییر پسورد + حذف) ---
+@dp.callback_query(F.data == "back_orders_list")
+async def back_to_orders_list(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.answer()
     async with aiosqlite.connect(DB_NAME) as db:
-        u = await (await db.execute("SELECT used_test FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
-    if u and u[0] == 1 and message.from_user.id not in cfg["ADMINS"]:
-        await message.answer("❌ شما قبلاً یک بار اشتراک تست رایگان خود را دریافت کرده‌اید.")
+        orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (call.from_user.id,))).fetchall()
+    if not orders:
+        await call.message.edit_text("📊 شما هیچ پنل فعالی ندارید.")
         return
+    kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
+    await call.message.edit_text("🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n👤 برای مشاهده اطلاعات روی نام کاربری کلیک کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
+@dp.callback_query(F.data.startswith("view_ord_"))
+async def view_single_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT id, details, created_at, expire_ts, is_expired, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+    if not o:
+        await call.message.edit_text("❌ این پنل یافت نشد.")
+        return
+    now_ts = int(time.time())
+    exp_ts = o[3] or 0
+    if exp_ts == 0:
+        rem_str = "نامحدود ♾"
+    elif o[4] == 1 or exp_ts <= now_ts:
+        rem_str = "🔴 منقضی شده"
+    else:
+        diff = exp_ts - now_ts
+        rem_str = f"🟢 {diff // 86400} روز و {(diff % 86400) // 3600} ساعت"
+
+    txt = f"🖥 <b>مدیریت پنل <code>{o[5]}</code></b>\n\n{o[1]}\n⏳ وضعیت زمان: <b>{rem_str}</b>\n📅 تاریخ ساخت: {o[2]}"
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✍️ وارد کردن نام دلخواه", callback_data="test_uname_custom")],
-        [InlineKeyboardButton(text="🎲 ساخت خودکار تست", callback_data="test_uname_auto")]
+        [InlineKeyboardButton(text="🔄 تمدید زمان و حجم", callback_data=f"renew_ord_{oid}"),
+         InlineKeyboardButton(text="⚙️ تغییر پسورد", callback_data=f"chpass_ord_{oid}")],
+        [InlineKeyboardButton(text="🗑 حذف پنل", callback_data=f"del_ord_ask_{oid}"),
+         InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="back_orders_list")]
     ])
-    await message.answer(
-        f"🧪 <b>مشخصات اشتراک تست رایگان:</b>\n"
-        f"⏳ تایم: {fmt_val(cfg.get('TEST_HOURS', 24), 'ساعت')}\n"
-        f"📊 حجم: {fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگابایت')}\n\n"
-        f"نحوه ساخت را انتخاب کنید:",
-        reply_markup=kb
-    )
+    await call.message.edit_text(txt, reply_markup=kb)
 
+@dp.callback_query(F.data.startswith("chpass_ord_"))
+async def ask_new_panel_pass(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    await state.update_data(oid=oid)
+    await call.message.edit_text("🔑 <b>رمز عبور جدید</b> برای پنل را وارد کنید (حداقل ۱۲ کاراکتر شامل حروف انگلیسی، عدد و @ یا #):")
+    await state.set_state(ChangePassState.new_pass)
+
+@dp.message(ChangePassState.new_pass)
+async def save_new_panel_pass(message: Message, state: FSMContext):
+    new_p = message.text.strip()
+    if len(new_p) < 12:
+        await message.answer("❌ رمز عبور باید حداقل ۱۲ کاراکتر باشد! دوباره وارد کنید:")
+        return
+    data = await state.get_data()
+    oid = data["oid"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT panel_id, admin_username, details FROM orders WHERE id = ?", (oid,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
+    ok, msg = await change_reseller_password(panel[0], panel[1], panel[2], o[1], new_p)
+    if not ok:
+        await message.answer(f"❌ {msg}")
+        return
+    lines = o[2].splitlines()
+    new_lines = [f"🔑 رمز عبور اختصاصی: <code>{new_p}</code>" if "رمز عبور" in ln else ln for ln in lines]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE orders SET admin_password = ?, details = ? WHERE id = ?", (new_p, "\n".join(new_lines), oid))
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ رمز عبور پنل <code>{o[1]}</code> با موفقیت به <code>{new_p}</code> تغییر یافت!")
+
+@dp.callback_query(F.data.startswith("del_ord_ask_"))
+async def confirm_del_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[3])
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ بله، حذف شود", callback_data=f"del_ord_yes_{oid}"),
+         InlineKeyboardButton(text="❌ انصراف", callback_data=f"view_ord_{oid}")]
+    ])
+    await call.message.edit_text("⚠️ آیا از حذف کامل این پنل مطمئن هستید؟", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("del_ord_yes_"))
+async def execute_del_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[3])
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+        if o:
+            panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
+            if panel:
+                await disable_reseller_admin(panel[0], panel[1], panel[2], o[1])
+            await db.execute("DELETE FROM orders WHERE id = ?", (oid,))
+            await db.commit()
+    await call.message.edit_text("🗑 پنل با موفقیت حذف شد.")
+
+@dp.callback_query(F.data.startswith("renew_ord_"))
+async def choose_renew_plan(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+        if not ord_row: return
+        rpacks = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM renew_packs WHERE panel_id = ?", (ord_row[0],))).fetchall()
+        plans = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM plans WHERE panel_id = ?", (ord_row[0],))).fetchall()
+    if not rpacks and not plans:
+        await call.message.edit_text("❌ هیچ بسته تمدید یا پلنی برای این سرور ثبت نشده است.")
+        return
+    kb = []
+    for p in rpacks:
+        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
+        kb.append([InlineKeyboardButton(text=f"🔄 {p[1]} ({mode_tag}) | {p[2]:,} ت", callback_data=f"dorenew_{oid}_rp_{p[0]}")])
+    for p in plans:
+        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
+        kb.append([InlineKeyboardButton(text=f"📦 {p[1]} ({mode_tag}) | {p[2]:,} ت", callback_data=f"dorenew_{oid}_pl_{p[0]}")])
+    kb.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"view_ord_{oid}")])
+    await call.message.edit_text(f"🔄 <b>تمدید حجم/زمان یا تبدیل نوع پنل <code>{ord_row[1]}</code></b>\n\nبسته مورد نظر را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+@dp.callback_query(F.data.startswith("dorenew_"))
+async def execute_renew_plan(call: CallbackQuery):
+    parts = call.data.split("_")
+    oid = int(parts[1])
+    src_type = parts[2] if len(parts) == 4 else "pl"
+    plan_id = int(parts[3] if len(parts) == 4 else parts[2])
+    tbl = "renew_packs" if src_type == "rp" else "plans"
+    user_id = call.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id, admin_username, expire_ts FROM orders WHERE id = ? AND user_id = ?", (oid, user_id))).fetchone()
+        plan = await (await db.execute(f"SELECT title, price, days, volume_gb, user_limit FROM {tbl} WHERE id = ?", (plan_id,))).fetchone()
+        user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))).fetchone()
+        if not ord_row or not plan:
+            await call.answer("❌ اطلاعات یافت نشد!", show_alert=True)
+            return
+        panel = await (await db.execute("SELECT name, url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
+        if user[0] < plan[1]:
+            await call.answer("❌ موجودی کیف پول شما کافی نیست!", show_alert=True)
+            return
+
+        await call.answer()
+        await call.message.edit_text("⏳ <b>در حال تمدید و اعمال تغییرات روی پنل...</b>")
+
+        ok, res = await renew_reseller_admin(
+            base_url=panel[1], sudo_user=panel[2], sudo_pass=panel[3],
+            target_username=ord_row[1], add_days=plan[2], add_volume_gb=plan[3], add_user_limit=plan[4]
+        )
+        if not ok:
+            await call.message.edit_text(f"❌ <b>خطا در تمدید پنل:</b>\n<code>{res}</code>")
+            return
+
+        new_balance = user[0] - plan[1]
+        now_ts = int(time.time())
+        cur_exp = ord_row[2] or 0
+        new_exp_ts = 0 if int(plan[2]) == 0 else ((cur_exp if cur_exp > now_ts else now_ts) + (int(plan[2]) * 86400))
+
+        await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, user_id))
+        await db.execute("UPDATE orders SET expire_ts = ?, is_expired = 0, price_paid = price_paid + ? WHERE id = ?", (new_exp_ts, plan[1], oid))
+        await db.commit()
+
+    await call.message.edit_text(f"✅ <b>پنل <code>{ord_row[1]}</code> با موفقیت تمدید/تبدیل شد!</b>\n\n📦 بسته: <b>{plan[0]}</b>\n💰 موجودی باقیمانده: {new_balance:,} تومان")
+
+# --- تست رایگان و شارژ حساب ---
 @dp.callback_query(F.data == "test_uname_custom")
 async def ask_test_custom_u(call: CallbackQuery, state: FSMContext):
     await call.answer()
@@ -1233,7 +2092,7 @@ async def ask_test_custom_u(call: CallbackQuery, state: FSMContext):
 @dp.message(TestUserState.custom_username)
 async def run_test_custom_u(message: Message, state: FSMContext):
     cu = message.text.strip()
-    if not cu.isalnum() and "_" not in cu or len(cu) < 3:
+    if (not cu.isalnum() and "_" not in cu) or len(cu) < 3:
         await message.answer("❌ فقط حروف انگلیسی و اعداد مجاز است:")
         return
     await state.clear()
@@ -1276,13 +2135,6 @@ async def execute_test_creation(msg_obj, user_id, custom_username, is_edit=False
         f"<code>{res['sub_url']}</code>"
     )
 
-@dp.message(F.text == "💸 شارژ حساب")
-async def wallet_menu(message: Message):
-    async with aiosqlite.connect(DB_NAME) as db:
-        row = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💳 شارژ حساب (کارت به کارت)", callback_data="deposit_card")]])
-    await message.answer(f"💰 موجودی کیف پول شما: <b>{row[0]:,} تومان</b>", reply_markup=kb)
-
 @dp.callback_query(F.data == "deposit_card")
 async def deposit_start(call: CallbackQuery, state: FSMContext):
     await call.answer()
@@ -1296,7 +2148,11 @@ async def deposit_amount(message: Message, state: FSMContext):
         return
     cfg = config.get_cfg()
     await state.update_data(amount=int(message.text))
-    await message.answer(f"لطفاً مبلغ <b>{int(message.text):,} تومان</b> را به شماره کارت زیر واریز کرده و <b>عکس رسید</b> را ارسال کنید:\n\n💳 <code>{cfg.get('CARD_NUMBER')}</code>")
+    await message.answer(
+        f"لطفاً مبلغ <b>{int(message.text):,} تومان</b> را به شماره کارت زیر واریز کرده و <b>عکس رسید</b> را ارسال کنید:\n\n"
+        f"💳 <code>{cfg.get('CARD_NUMBER')}</code>\n"
+        f"👤 به نام: <b>{cfg.get('CARD_HOLDER')}</b>"
+    )
     await state.set_state(DepositState.receipt)
 
 @dp.message(F.photo, DepositState.receipt)
@@ -1313,9 +2169,11 @@ async def deposit_receipt(message: Message, state: FSMContext):
         InlineKeyboardButton(text="✅ تایید واریز", callback_data=f"apppay_{pay_id}_{user_id}_{amount}"),
         InlineKeyboardButton(text="❌ رد واریز", callback_data=f"rejpay_{pay_id}_{user_id}")
     ]])
+    cap = f"🧾 <b>رسید جدید</b>\nکاربر: <code>{user_id}</code>\nمبلغ: <b>{amount:,} تومان</b>"
+    await send_log(cap)
     for admin in config.get_cfg()["ADMINS"]:
         try:
-            await bot.send_photo(admin, message.photo[-1].file_id, caption=f"🧾 <b>رسید جدید</b>\nکاربر: <code>{user_id}</code>\nمبلغ: <b>{amount:,} تومان</b>", reply_markup=kb)
+            await bot.send_photo(admin, message.photo[-1].file_id, caption=cap, reply_markup=kb)
         except Exception: pass
 
 @dp.callback_query(F.data.startswith("apppay_"))
@@ -1339,235 +2197,6 @@ async def reject_payment(call: CallbackQuery):
     await call.message.edit_caption(caption=call.message.caption + "\n\n❌ <b>رد شد.</b>")
     await bot.send_message(int(user_id), "❌ رسید ارسالی شما توسط مدیریت رد شد.")
 
-@dp.message(F.text == "👥 زیرمجموعه‌گیری")
-async def referral_info(message: Message):
-    me = await bot.get_me()
-    cfg = config.get_cfg()
-    async with aiosqlite.connect(DB_NAME) as db:
-        cnt = (await (await db.execute("SELECT COUNT(*) FROM users WHERE invited_by = ?", (message.from_user.id,))).fetchone())[0]
-    link = f"https://t.me/{me.username}?start={message.from_user.id}"
-    await message.answer(
-        f"👥 <b>سیستم کسب درآمد و زیرمجموعه‌گیری:</b>\n\n"
-        f"🎁 پاداش دعوت هر نفر: <b>{cfg.get('REF_BONUS', 0):,} تومان</b>\n"
-        f"👤 تعداد دعوت‌های موفق شما: <b>{cnt} نفر</b>\n\n"
-        f"🔗 لینک دعوت اختصاصی شما:\n<code>{link}</code>"
-    )
-
-@dp.message(F.text == "🧩 راهنما")
-async def show_help(message: Message):
-    cfg = config.get_cfg()
-    await message.answer(cfg.get("HELP_TEXT", "راهنمایی تنظیم نشده است."))
-
-@dp.message(F.text == "📊 مدیریت پنل")
-async def my_services(message: Message):
-    async with aiosqlite.connect(DB_NAME) as db:
-        orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (message.from_user.id,))).fetchall()
-    if not orders:
-        await message.answer("📊 شما هنوز پنل نمایندگی فعالی ندارید.")
-        return
-    kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
-    await message.answer(
-        "🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n"
-        "👤 برای مشاهده اطلاعات و مدیریت، روی نام کاربری کلیک کنید:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
-    )
-
-@dp.callback_query(F.data == "back_orders_list")
-async def back_to_orders_list(call: CallbackQuery, state: FSMContext):
-    await state.clear()
-    await call.answer()
-    async with aiosqlite.connect(DB_NAME) as db:
-        orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (call.from_user.id,))).fetchall()
-    if not orders:
-        await call.message.edit_text("📊 شما هیچ پنل فعالی ندارید.")
-        return
-    kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
-    await call.message.edit_text(
-        "🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n"
-        "👤 برای مشاهده اطلاعات و مدیریت، روی نام کاربری کلیک کنید:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
-    )
-
-@dp.callback_query(F.data.startswith("view_ord_"))
-async def view_single_order(call: CallbackQuery):
-    await call.answer()
-    oid = int(call.data.split("_")[2])
-    async with aiosqlite.connect(DB_NAME) as db:
-        o = await (await db.execute("SELECT id, details, created_at, expire_ts, is_expired, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
-    if not o:
-        await call.message.edit_text("❌ این پنل یافت نشد.")
-        return
-    now_ts = int(time.time())
-    exp_ts = o[3] or 0
-    if exp_ts == 0:
-        rem_str = "نامحدود ♾"
-    elif o[4] == 1 or exp_ts <= now_ts:
-        rem_str = "🔴 منقضی شده"
-    else:
-        diff = exp_ts - now_ts
-        rem_str = f"🟢 {diff // 86400} روز و {(diff % 86400) // 3600} ساعت"
-
-    txt = (
-        f"🖥 <b>مدیریت پنل <code>{o[5]}</code></b>\n\n"
-        f"{o[1]}\n"
-        f"⏳ وضعیت زمان: <b>{rem_str}</b>\n"
-        f"📅 تاریخ ساخت: {o[2]}"
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔄 تمدید زمان و حجم", callback_data=f"renew_ord_{oid}"),
-         InlineKeyboardButton(text="⚙️ تغییر پسورد", callback_data=f"chpass_ord_{oid}")],
-        [InlineKeyboardButton(text="🗑 حذف پنل", callback_data=f"del_ord_ask_{oid}"),
-         InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="back_orders_list")]
-    ])
-    await call.message.edit_text(txt, reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("chpass_ord_"))
-async def ask_new_panel_pass(call: CallbackQuery, state: FSMContext):
-    await call.answer()
-    oid = int(call.data.split("_")[2])
-    await state.update_data(oid=oid)
-    await call.message.edit_text(
-        "🔑 <b>رمز عبور جدید</b> برای پنل را وارد کنید:\n"
-        "⚠️ <i>شرایط: حداقل ۱۲ کاراکتر شامل حروف انگلیسی، حداقل ۲ عدد و ۱ کاراکتر خاص (مثل @ یا #)</i>\n"
-        "مثال: <code>Pass@12345678</code>"
-    )
-    await state.set_state(ChangePassState.new_pass)
-
-@dp.message(ChangePassState.new_pass)
-async def save_new_panel_pass(message: Message, state: FSMContext):
-    new_p = message.text.strip()
-    if len(new_p) < 12:
-        await message.answer("❌ رمز عبور باید حداقل ۱۲ کاراکتر باشد! دوباره وارد کنید:")
-        return
-    data = await state.get_data()
-    oid = data["oid"]
-    async with aiosqlite.connect(DB_NAME) as db:
-        o = await (await db.execute("SELECT panel_id, admin_username, details FROM orders WHERE id = ?", (oid,))).fetchone()
-        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
-    ok, msg = await change_reseller_password(panel[0], panel[1], panel[2], o[1], new_p)
-    if not ok:
-        await message.answer(f"❌ {msg}")
-        return
-    lines = o[2].splitlines()
-    new_lines = [f"🔑 رمز عبور اختصاصی: <code>{new_p}</code>" if "رمز عبور" in ln else ln for ln in lines]
-    async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("UPDATE orders SET details = ? WHERE id = ?", ("\n".join(new_lines), oid))
-        await db.commit()
-    await state.clear()
-    await message.answer(f"✅ رمز عبور پنل <code>{o[1]}</code> با موفقیت به <code>{new_p}</code> تغییر یافت!")
-
-@dp.callback_query(F.data.startswith("del_ord_ask_"))
-async def confirm_del_order(call: CallbackQuery):
-    await call.answer()
-    oid = int(call.data.split("_")[3])
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✅ بله، حذف شود", callback_data=f"del_ord_yes_{oid}"),
-         InlineKeyboardButton(text="❌ انصراف", callback_data=f"view_ord_{oid}")]
-    ])
-    await call.message.edit_text("⚠️ آیا از حذف کامل این پنل مطمئن هستید؟ (این عملیات غیرقابل بازگشت است)", reply_markup=kb)
-
-@dp.callback_query(F.data.startswith("del_ord_yes_"))
-async def execute_del_order(call: CallbackQuery):
-    await call.answer()
-    oid = int(call.data.split("_")[3])
-    async with aiosqlite.connect(DB_NAME) as db:
-        o = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
-        if o:
-            panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
-            if panel:
-                await disable_reseller_admin(panel[0], panel[1], panel[2], o[1])
-            await db.execute("DELETE FROM orders WHERE id = ?", (oid,))
-            await db.commit()
-    await call.message.edit_text("🗑 پنل با موفقیت حذف شد.")
-
-@dp.callback_query(F.data.startswith("renew_ord_"))
-async def choose_renew_plan(call: CallbackQuery):
-    await call.answer()
-    oid = int(call.data.split("_")[2])
-    async with aiosqlite.connect(DB_NAME) as db:
-        ord_row = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
-        if not ord_row:
-            return
-        rpacks = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM renew_packs WHERE panel_id = ?", (ord_row[0],))).fetchall()
-        plans = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM plans WHERE panel_id = ?", (ord_row[0],))).fetchall()
-    if not rpacks and not plans:
-        await call.message.edit_text("❌ هیچ بسته تمدید یا پلنی برای این سرور ثبت نشده است.")
-        return
-    kb = []
-    for p in rpacks:
-        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
-        label = f"🔄 {p[1]} ({mode_tag}) | {p[2]:,} ت"
-        kb.append([InlineKeyboardButton(text=label, callback_data=f"dorenew_{oid}_rp_{p[0]}")])
-    for p in plans:
-        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
-        label = f"📦 {p[1]} ({mode_tag}) | {p[2]:,} ت"
-        kb.append([InlineKeyboardButton(text=label, callback_data=f"dorenew_{oid}_pl_{p[0]}")])
-    kb.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"view_ord_{oid}")])
-    await call.message.edit_text(
-        f"🔄 <b>تمدید حجم/زمان یا تبدیل نوع پنل <code>{ord_row[1]}</code></b>\n\n"
-        f"💡 <i>می‌توانید سرویس خود را به «حجمی» یا «یوزری نامحدود تایم‌دار» تبدیل کنید یا حجم اضافه بخرید:</i>",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
-    )
-
-@dp.callback_query(F.data.startswith("dorenew_"))
-async def execute_renew_plan(call: CallbackQuery):
-    parts = call.data.split("_")
-    oid = int(parts[1])
-    src_type = parts[2] if len(parts) == 4 else "pl"
-    plan_id = int(parts[3] if len(parts) == 4 else parts[2])
-    tbl = "renew_packs" if src_type == "rp" else "plans"
-    user_id = call.from_user.id
-    async with aiosqlite.connect(DB_NAME) as db:
-        ord_row = await (await db.execute("SELECT panel_id, admin_username, expire_ts FROM orders WHERE id = ? AND user_id = ?", (oid, user_id))).fetchone()
-        plan = await (await db.execute(f"SELECT title, price, days, volume_gb, user_limit FROM {tbl} WHERE id = ?", (plan_id,))).fetchone()
-        user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))).fetchone()
-        if not ord_row or not plan:
-            await call.answer("❌ اطلاعات یافت نشد!", show_alert=True)
-            return
-        panel = await (await db.execute("SELECT name, url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
-        if user[0] < plan[1]:
-            await call.answer("❌ موجودی کیف پول شما کافی نیست!", show_alert=True)
-            return
-
-        await call.answer()
-        await call.message.edit_text("⏳ <b>در حال تمدید و اعمال تغییرات روی پنل...</b>")
-
-        ok, res = await renew_reseller_admin(
-            base_url=panel[1], sudo_user=panel[2], sudo_pass=panel[3],
-            target_username=ord_row[1], add_days=plan[2], add_volume_gb=plan[3], add_user_limit=plan[4]
-        )
-        if not ok:
-            await call.message.edit_text(f"❌ <b>خطا در تمدید پنل:</b>\n<code>{res}</code>")
-            return
-
-        new_balance = user[0] - plan[1]
-        now_ts = int(time.time())
-        cur_exp = ord_row[2] or 0
-        new_exp_ts = 0 if int(plan[2]) == 0 else ((cur_exp if cur_exp > now_ts else now_ts) + (int(plan[2]) * 86400))
-
-        await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, user_id))
-        await db.execute("UPDATE orders SET expire_ts = ?, is_expired = 0 WHERE id = ?", (new_exp_ts, oid))
-        await db.commit()
-
-    await call.message.edit_text(
-        f"✅ <b>پنل <code>{ord_row[1]}</code> با موفقیت تمدید/تبدیل شد!</b>\n\n"
-        f"📦 بسته: <b>{plan[0]}</b>\n"
-        f"⏳ زمان: {fmt_val(plan[2], 'روز')}\n"
-        f"📊 حجم: {fmt_val(plan[3], 'گیگ')}\n"
-        f"👥 یوزر: {fmt_val(plan[4], 'کاربر')}\n"
-        f"💰 موجودی باقیمانده: {new_balance:,} تومان"
-    )
-
-@dp.message(F.text == "👤 حساب کاربری")
-async def user_profile(message: Message):
-    async with aiosqlite.connect(DB_NAME) as db:
-        row = await (await db.execute("SELECT balance, joined_at FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
-    await message.answer(f"👤 <b>اطلاعات حساب کاربری:</b>\n\n🆔 آیدی عددی: <code>{message.from_user.id}</code>\n💰 موجودی کیف پول: <b>{row[0]:,} تومان</b>\n📅 تاریخ عضویت: {row[1]}")
-
-@dp.message(F.text == "☎️ پشتیبانی")
-async def support_info(message: Message):
-    await message.answer(f"جهت ارتباط با پشتیبانی به آیدی زیر پیام دهید:\n{config.get_cfg().get('SUPPORT_ID', '@Support')}")
-
 async def expiry_watcher():
     while True:
         try:
@@ -1585,7 +2214,7 @@ async def expiry_watcher():
                     await db.execute("UPDATE orders SET is_expired = 1 WHERE id = ?", (oid,))
                     await db.commit()
                     try:
-                        await bot.send_message(uid, f"⚠️ <b>پایان اعتبار پنل!</b>\nمدت زمان پنل <code>{adm_u}</code> به پایان رسید و غیرفعال شد. جهت تمدید با پشتیبانی در ارتباط باشید.")
+                        await bot.send_message(uid, f"⚠️ <b>پایان اعتبار پنل!</b>\nمدت زمان پنل <code>{adm_u}</code> به پایان رسید و غیرفعال شد.")
                     except Exception:
                         pass
         except Exception:
@@ -1622,4 +2251,4 @@ EOF
 systemctl daemon-reload
 systemctl enable panel_shop_bot
 systemctl restart panel_shop_bot
-echo "🎉 ربات با تمام امکانات جدید آپدیت و اجرا شد!"
+echo "🎉 ربات با تمام امکانات پیشرفته آپدیت و اجرا شد!"
