@@ -80,14 +80,19 @@ async def init_db():
         await db.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, full_name TEXT, balance INTEGER DEFAULT 0, invited_by INTEGER DEFAULT 0, used_test INTEGER DEFAULT 0, joined_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         await db.execute("CREATE TABLE IF NOT EXISTS panels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, panel_type TEXT, url TEXT, username TEXT, password TEXT)")
         await db.execute("CREATE TABLE IF NOT EXISTS plans (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER DEFAULT 0, volume_gb INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0)")
+        await db.execute("CREATE TABLE IF NOT EXISTS renew_packs (id INTEGER PRIMARY KEY AUTOINCREMENT, panel_id INTEGER, title TEXT, price INTEGER, days INTEGER DEFAULT 0, volume_gb INTEGER DEFAULT 0, user_limit INTEGER DEFAULT 0)")
         await db.execute("CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, status TEXT DEFAULT 'pending')")
-        await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+        await db.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, plan_id INTEGER, panel_id INTEGER DEFAULT 0, admin_username TEXT DEFAULT '', expire_ts INTEGER DEFAULT 0, is_expired INTEGER DEFAULT 0, details TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
         
         for col_sql in [
             "ALTER TABLE plans ADD COLUMN volume_gb INTEGER DEFAULT 0",
             "ALTER TABLE plans ADD COLUMN user_limit INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN invited_by INTEGER DEFAULT 0",
-            "ALTER TABLE users ADD COLUMN used_test INTEGER DEFAULT 0"
+            "ALTER TABLE users ADD COLUMN used_test INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN panel_id INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN admin_username TEXT DEFAULT ''",
+            "ALTER TABLE orders ADD COLUMN expire_ts INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN is_expired INTEGER DEFAULT 0"
         ]:
             try:
                 await db.execute(col_sql)
@@ -98,6 +103,7 @@ EOF
 
 cat << "EOF" > panel_api.py
 import aiohttp, random, string, time, re
+from urllib.parse import urlparse
 
 def gen_creds(custom_user=None, prefix="panel"):
     if custom_user:
@@ -105,12 +111,39 @@ def gen_creds(custom_user=None, prefix="panel"):
         username = clean_u if len(clean_u) >= 3 else f"{prefix}_{''.join(random.choices(string.digits, k=5))}"
     else:
         username = f"{prefix}_{''.join(random.choices(string.digits, k=5))}"
-    chars = string.ascii_letters + string.digits
-    password = ''.join(random.choices(chars, k=12))
+    
+    letters = ''.join(random.choices(string.ascii_letters, k=9))
+    digits = ''.join(random.choices(string.digits, k=3))
+    specials = ''.join(random.choices("@#$!", k=2))
+    raw_pass = list(letters + digits + specials)
+    random.shuffle(raw_pass)
+    password = ''.join(raw_pass)
     return username, password
 
+def clean_root_url(raw_url):
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return raw_url.rstrip("/").replace("/dashboard", "")
+
+async def get_panel_token(session, root_url, sudo_user, sudo_pass):
+    last_err = ""
+    for url in (f"{root_url}/api/admins/token", f"{root_url}/api/admin/token"):
+        try:
+            resp = await session.post(url, data={"username": sudo_user, "password": sudo_pass})
+            if resp.status == 200:
+                tdata = await resp.json()
+                tok = tdata.get("access_token")
+                if tok:
+                    return tok, ""
+            else:
+                last_err = f"{url} -> {resp.status}: {await resp.text()}"
+        except Exception as e:
+            last_err = str(e)
+    return None, last_err
+
 async def create_reseller_admin(panel_type, base_url, sudo_user, sudo_pass, days=0, hours=0, volume_gb=0, user_limit=0, custom_username=None):
-    base_url = base_url.rstrip("/")
+    root_url = clean_root_url(base_url)
     new_user, new_pass = gen_creds(custom_username, "panel")
     
     data_limit_bytes = int(volume_gb) * (1024 ** 3) if int(volume_gb) > 0 else None
@@ -120,55 +153,224 @@ async def create_reseller_admin(panel_type, base_url, sudo_user, sudo_pass, days
 
     connector = aiohttp.TCPConnector(ssl=False)
     async with aiohttp.ClientSession(connector=connector) as session:
-        token_url = f"{base_url}/api/admin/token"
-        async with session.post(token_url, data={"username": sudo_user, "password": sudo_pass}) as resp:
-            if resp.status != 200:
-                err_txt = await resp.text()
-                return False, f"خطا در ورود به پنل ({resp.status}): {err_txt}"
-            token_data = await resp.json()
-            access_token = token_data.get("access_token")
+        access_token, last_err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, f"خطا در ورود به API پنل:\n{last_err}"
 
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json"
-        }
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
 
-        admin_url = f"{base_url}/api/admin"
-        payload = {
-            "username": new_user,
-            "password": new_pass,
-            "is_sudo": False,
-            "telegram_id": None,
-            "discord_webhook": None
-        }
-        if data_limit_bytes is not None:
-            payload["data_limit"] = data_limit_bytes
-        if max_users is not None:
-            payload["users_limit"] = max_users
-            payload["max_users"] = max_users
-        if expire_ts is not None:
-            payload["expire"] = expire_ts
+        operator_roles = []
+        for r_url in (f"{root_url}/api/roles", f"{root_url}/api/admin/roles", f"{root_url}/api/role"):
+            try:
+                r_resp = await session.get(r_url, headers=headers)
+                if r_resp.status == 200:
+                    rdata = await r_resp.json()
+                    rlist = rdata if isinstance(rdata, list) else rdata.get("roles", rdata.get("items", []))
+                    for item in rlist:
+                        if isinstance(item, dict) and "id" in item:
+                            rname = str(item.get("name", "")).lower()
+                            if "operator" in rname or "اپراتور" in rname or "reseller" in rname:
+                                operator_roles.insert(0, item["id"])
+                            elif rname not in ("sudo", "owner", "superadmin", "administrator", "admin"):
+                                operator_roles.append(item["id"])
+                    if operator_roles:
+                        break
+            except Exception:
+                pass
 
-        async with session.post(admin_url, json=payload, headers=headers) as resp:
+        candidate_roles = list(dict.fromkeys(operator_roles + [3, 4, 2, 1]))
+        create_url = f"{root_url}/api/admin"
+
+        for rid in candidate_roles:
+            payload = {
+                "username": new_user,
+                "password": new_pass,
+                "role_id": rid,
+                "is_sudo": False,
+                "telegram_id": None,
+                "discord_webhook": None
+            }
+            if data_limit_bytes is not None:
+                payload["data_limit"] = data_limit_bytes
+            if max_users is not None:
+                payload["users_limit"] = max_users
+                payload["max_users"] = max_users
+            if expire_ts is not None:
+                payload["expire"] = expire_ts
+
+            resp = await session.post(create_url, json=payload, headers=headers)
             if resp.status in (200, 201):
                 return True, {"username": new_user, "password": new_pass}
             if resp.status == 409:
-                return False, "این نام کاربری قبلاً در پنل ثبت شده است! نام کاربری دیگری انتخاب کنید."
+                return False, "این نام کاربری قبلاً در پنل ثبت شده است! نام دیگری انتخاب کنید."
             
-            basic_payload = {
-                "username": new_user,
-                "password": new_pass,
-                "is_sudo": False
-            }
-            async with session.post(admin_url, json=basic_payload, headers=headers) as resp2:
-                if resp2.status in (200, 201):
-                    return True, {"username": new_user, "password": new_pass}
-                err_txt = await resp2.text()
-                return False, f"خطا در ساخت ادمین جدید ({resp2.status}): {err_txt}"
+            err_body = await resp.text()
+            last_err = f"role_id={rid} -> {resp.status}: {err_body}"
+            if "role" not in err_body.lower():
+                break
+
+        return False, f"خطا در ساخت اوپراتور:\n{last_err}"
+
+async def disable_reseller_admin(base_url, sudo_user, sudo_pass, target_username):
+    if not target_username:
+        return False
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, _ = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        r1 = await session.put(f"{root_url}/api/admin/{target_username}", json={"is_disabled": True, "password": None}, headers=headers)
+        if r1.status in (200, 204):
+            return True
+        r2 = await session.delete(f"{root_url}/api/admin/{target_username}", headers=headers)
+        return r2.status in (200, 204)
+
+async def create_test_sub_user(base_url, sudo_user, sudo_pass, hours=24, volume_gb=1, custom_username=None):
+    root_url = clean_root_url(base_url)
+    new_user, _ = gen_creds(custom_username, "test")
+    data_limit_bytes = int(volume_gb) * (1024 ** 3) if int(volume_gb) > 0 else 0
+    total_sec = int(hours) * 3600
+    expire_ts = int(time.time()) + total_sec if total_sec > 0 else 0
+
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, last_err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, f"خطا در ورود به API پنل:\n{last_err}"
+
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+
+        inbounds_map = {}
+        group_ids = []
+        try:
+            g_resp = await session.get(f"{root_url}/api/groups", headers=headers)
+            if g_resp.status == 200:
+                gdata = await g_resp.json()
+                glist = gdata if isinstance(gdata, list) else gdata.get("groups", gdata.get("items", []))
+                group_ids = [g["id"] for g in glist if isinstance(g, dict) and "id" in g]
+        except Exception:
+            pass
+
+        try:
+            i_resp = await session.get(f"{root_url}/api/inbounds", headers=headers)
+            if i_resp.status == 200:
+                idata = await i_resp.json()
+                if isinstance(idata, dict):
+                    for proto, items in idata.items():
+                        if isinstance(items, list):
+                            inbounds_map[proto] = [x.get("tag") for x in items if isinstance(x, dict) and x.get("tag")]
+        except Exception:
+            pass
+
+        payload_pg = {
+            "username": new_user,
+            "data_limit": data_limit_bytes,
+            "expire": expire_ts,
+            "status": "active",
+            "note": "Test Bot"
+        }
+        if group_ids:
+            payload_pg["group_ids"] = group_ids
+        if inbounds_map:
+            payload_pg["inbounds"] = inbounds_map
+            payload_pg["proxies"] = {k: {} for k in inbounds_map.keys()}
+
+        payload_min = {
+            "username": new_user,
+            "data_limit": data_limit_bytes,
+            "expire": expire_ts
+        }
+
+        for pld in (payload_pg, payload_min):
+            resp = await session.post(f"{root_url}/api/user", json=pld, headers=headers)
+            if resp.status in (200, 201):
+                udata = await resp.json()
+                sub_url = udata.get("subscription_url") or udata.get("sub_url") or ""
+                if sub_url and sub_url.startswith("/"):
+                    sub_url = f"{root_url}{sub_url}"
+                if not sub_url and udata.get("token"):
+                    sub_url = f"{root_url}/sub/{udata['token']}"
+                if not sub_url:
+                    sub_url = f"{root_url}/sub/{new_user}"
+                return True, {"username": new_user, "sub_url": sub_url}
+            if resp.status == 409:
+                return False, "این نام کاربری قبلاً وجود دارد! نام دیگری وارد کنید."
+            last_err = f"{resp.status}: {await resp.text()}"
+
+        return False, f"خطا در ساخت اکانت تست:\n{last_err}"
+
+async def renew_reseller_admin(base_url, sudo_user, sudo_pass, target_username, add_days=0, add_volume_gb=0, add_user_limit=0):
+    if not target_username:
+        return False, "نام کاربری اوپراتور ثبت نشده است."
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, last_err = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, f"خطا در ورود به API پنل:\n{last_err}"
+
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+
+        cur_data_limit = 0
+        cur_users_limit = 0
+        cur_expire = 0
+        try:
+            g_resp = await session.get(f"{root_url}/api/admin/{target_username}", headers=headers)
+            if g_resp.status == 200:
+                adata = await g_resp.json()
+                cur_data_limit = adata.get("data_limit") or 0
+                cur_users_limit = adata.get("users_limit") or adata.get("max_users") or 0
+                cur_expire = adata.get("expire") or 0
+        except Exception:
+            pass
+
+        now_ts = int(time.time())
+        base_exp = cur_expire if cur_expire > now_ts else now_ts
+        new_expire = base_exp + (int(add_days) * 86400) if int(add_days) > 0 else None
+
+        if int(add_volume_gb) == 0 and int(add_user_limit) > 0:
+            new_data_limit = None
+            new_users_limit = int(add_user_limit)
+        elif int(add_volume_gb) > 0 and int(add_user_limit) == 0:
+            new_data_limit = cur_data_limit + (int(add_volume_gb) * (1024 ** 3))
+            new_users_limit = None
+        else:
+            new_data_limit = (cur_data_limit + (int(add_volume_gb) * (1024 ** 3))) if int(add_volume_gb) > 0 else None
+            new_users_limit = (cur_users_limit + int(add_user_limit)) if int(add_user_limit) > 0 else None
+
+        payload = {
+            "is_disabled": False,
+            "password": None,
+            "data_limit": new_data_limit,
+            "users_limit": new_users_limit,
+            "max_users": new_users_limit
+        }
+        if new_expire is not None:
+            payload["expire"] = new_expire
+
+        resp = await session.put(f"{root_url}/api/admin/{target_username}", json=payload, headers=headers)
+        if resp.status in (200, 201):
+            return True, {"new_expire": new_expire or 0}
+        return False, f"خطا در تمدید/تبدیل اوپراتور ({resp.status}): {await resp.text()}"
+
+async def change_reseller_password(base_url, sudo_user, sudo_pass, target_username, new_password):
+    root_url = clean_root_url(base_url)
+    connector = aiohttp.TCPConnector(ssl=False)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        access_token, _ = await get_panel_token(session, root_url, sudo_user, sudo_pass)
+        if not access_token:
+            return False, "خطا در اتصال به پنل"
+        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
+        resp = await session.put(f"{root_url}/api/admin/{target_username}", json={"password": new_password}, headers=headers)
+        if resp.status in (200, 201):
+            return True, "رمز عبور با موفقیت تغییر کرد."
+        return False, f"خطا ({resp.status}): {await resp.text()}"
 EOF
 
 cat << "EOF" > bot.py
-import asyncio, logging, aiosqlite
+import asyncio, logging, time, aiosqlite
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
@@ -178,7 +380,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
 import config
 from database import init_db, DB_NAME
-from panel_api import create_reseller_admin
+from panel_api import create_reseller_admin, disable_reseller_admin, create_test_sub_user, renew_reseller_admin, change_reseller_password
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -191,6 +393,14 @@ class AddPanelState(StatesGroup):
     username = State()
     password = State()
 
+class AddRenewPackState(StatesGroup):
+    panel_id = State()
+    title = State()
+    price = State()
+    days = State()
+    volume_gb = State()
+    user_limit = State()
+
 class AddPlanState(StatesGroup):
     panel_id = State()
     title = State()
@@ -198,6 +408,9 @@ class AddPlanState(StatesGroup):
     days = State()
     volume_gb = State()
     user_limit = State()
+
+class ChangePassState(StatesGroup):
+    new_pass = State()
 
 class BuyUserState(StatesGroup):
     custom_username = State()
@@ -339,7 +552,6 @@ async def open_admin_panel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("🛠 <b>بخش مدیریت کل ربات:</b>", reply_markup=admin_reply_menu())
 
-# --- مدیریت پنل‌ها و پلن‌ها ---
 @dp.message(F.text == "🖥 مدیریت پنل‌ها و پلن‌ها")
 async def panels_plans_hub(message: Message):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
@@ -347,7 +559,9 @@ async def panels_plans_hub(message: Message):
         [InlineKeyboardButton(text="➕ افزودن پنل جدید", callback_data="admin_add_panel"),
          InlineKeyboardButton(text="🖥 لیست پنل‌ها", callback_data="admin_list_panels")],
         [InlineKeyboardButton(text="➕ افزودن پلن فروش", callback_data="admin_add_plan"),
-         InlineKeyboardButton(text="📋 لیست پلن‌ها", callback_data="admin_list_plans")]
+         InlineKeyboardButton(text="📋 لیست پلن‌ها", callback_data="admin_list_plans")],
+        [InlineKeyboardButton(text="➕ افزودن بسته تمدید", callback_data="admin_add_rpack"),
+         InlineKeyboardButton(text="🔄 لیست بسته‌های تمدید", callback_data="admin_list_rpacks")]
     ])
     await message.answer("🖥 <b>مدیریت سرورها/پنل‌ها و پلن‌های فروش:</b>", reply_markup=kb)
 
@@ -509,26 +723,111 @@ async def delete_plan(call: CallbackQuery):
     await call.answer("✅ پلن حذف شد.")
     await list_plans(call)
 
-# --- تنظیمات تست ---
+@dp.callback_query(F.data == "admin_add_rpack")
+async def start_add_rpack(call: CallbackQuery, state: FSMContext):
+    async with aiosqlite.connect(DB_NAME) as db:
+        panels = await (await db.execute("SELECT id, name FROM panels")).fetchall()
+    if not panels:
+        await call.answer("ابتدا باید حداقل یک پنل اضافه کنید!", show_alert=True)
+        return
+    await call.answer()
+    buttons = [[InlineKeyboardButton(text=p[1], callback_data=f"rpackpanel_{p[0]}")] for p in panels]
+    await call.message.edit_text("1️⃣ این <b>بسته تمدید/تبدیل</b> برای کدام پنل باشد؟", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await state.set_state(AddRenewPackState.panel_id)
+
+@dp.callback_query(F.data.startswith("rpackpanel_"))
+async def rpack_panel_step(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.update_data(panel_id=call.data.split("_")[1])
+    await call.message.edit_text("2️⃣ <b>عنوان بسته تمدید</b> را وارد کنید (مثلاً: افزایش ۵۰ گیگ حجم یا تبدیل به ۳۰ روز نامحدود ۱۰ کاربر):")
+    await state.set_state(AddRenewPackState.title)
+
+@dp.message(AddRenewPackState.title)
+async def rpack_title_step(message: Message, state: FSMContext):
+    await state.update_data(title=message.text)
+    await message.answer("3️⃣ <b>قیمت بسته تمدید</b> را به تومان (فقط عدد) وارد کنید:")
+    await state.set_state(AddRenewPackState.price)
+
+@dp.message(AddRenewPackState.price)
+async def rpack_price_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ فقط عدد وارد کنید:")
+        return
+    await state.update_data(price=int(message.text))
+    await message.answer("4️⃣ <b>تایم تمدید (به روز)</b> را وارد کنید (<code>0</code> = بدون تغییر/نامحدود):")
+    await state.set_state(AddRenewPackState.days)
+
+@dp.message(AddRenewPackState.days)
+async def rpack_days_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ فقط عدد وارد کنید:")
+        return
+    await state.update_data(days=int(message.text))
+    await message.answer("5️⃣ <b>حجم تمدید (به گیگابایت)</b> را وارد کنید (<code>0</code> = نامحدود / تبدیل به یوزری):")
+    await state.set_state(AddRenewPackState.volume_gb)
+
+@dp.message(AddRenewPackState.volume_gb)
+async def rpack_vol_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ فقط عدد وارد کنید:")
+        return
+    await state.update_data(volume_gb=int(message.text))
+    await message.answer("6️⃣ <b>تعداد یوزر</b> را وارد کنید (<code>0</code> = نامحدود / تبدیل به حجمی):")
+    await state.set_state(AddRenewPackState.user_limit)
+
+@dp.message(AddRenewPackState.user_limit)
+async def rpack_ulimit_step(message: Message, state: FSMContext):
+    if not message.text.isdigit():
+        await message.answer("❌ فقط عدد وارد کنید:")
+        return
+    data = await state.get_data()
+    ulimit = int(message.text)
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("INSERT INTO renew_packs (panel_id, title, price, days, volume_gb, user_limit) VALUES (?, ?, ?, ?, ?, ?)", (data["panel_id"], data["title"], data["price"], data["days"], data["volume_gb"], ulimit))
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ <b>بسته تمدید جدید ایجاد شد!</b>\n📌 {data['title']} | {data['price']:,} تومان\n⏳ {fmt_val(data['days'], 'روز')} | 📊 {fmt_val(data['volume_gb'], 'گیگ')} | 👥 {fmt_val(ulimit, 'کاربر')}")
+
+@dp.callback_query(F.data == "admin_list_rpacks")
+async def list_rpacks(call: CallbackQuery):
+    async with aiosqlite.connect(DB_NAME) as db:
+        rows = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM renew_packs")).fetchall()
+    if not rows:
+        await call.answer("هیچ بسته تمدیدی ثبت نشده است!", show_alert=True)
+        return
+    await call.answer()
+    buttons = []
+    text = "🔄 <b>لیست بسته‌های تمدید و تبدیل:</b>\n\n"
+    for r in rows:
+        text += f"🔹 <b>{r[1]}</b> ({r[2]:,} تومان)\n   ⏳ {fmt_val(r[3], 'روز')} | 📊 {fmt_val(r[4], 'گیگ')} | 👥 {fmt_val(r[5], 'کاربر')}\n"
+        buttons.append([InlineKeyboardButton(text=f"❌ حذف بسته: {r[1]}", callback_data=f"delrpack_{r[0]}")])
+    await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+
+@dp.callback_query(F.data.startswith("delrpack_"))
+async def delete_rpack(call: CallbackQuery):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("DELETE FROM renew_packs WHERE id = ?", (call.data.split("_")[1],))
+        await db.commit()
+    await call.answer("✅ بسته تمدید حذف شد.")
+    await list_rpacks(call)
+
 @dp.message(F.text == "🧪 تنظیمات تست")
 async def test_settings_menu(message: Message):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     cfg = config.get_cfg()
     status = "✅ فعال" if cfg.get("TEST_ENABLED") else "❌ غیرفعال"
     text = (
-        f"🧪 <b>تنظیمات پنل تست رایگان:</b>\n\n"
+        f"🧪 <b>تنظیمات اشتراک تست رایگان:</b>\n\n"
         f"🔘 وضعیت تست: <b>{status}</b>\n"
         f"🖥 آیدی پنل متصل: <b>{cfg.get('TEST_PANEL_ID', 0)}</b>\n"
         f"⏳ تایم تست: <b>{fmt_val(cfg.get('TEST_HOURS', 24), 'ساعت')}</b>\n"
-        f"📊 حجم تست: <b>{fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگابایت')}</b>\n"
-        f"👥 محدودیت یوزر: <b>{fmt_val(cfg.get('TEST_USER_LIMIT', 2), 'کاربر')}</b>"
+        f"📊 حجم تست: <b>{fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگابایت')}</b>"
     )
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔄 تغییر وضعیت (فعال/غیرفعال)", callback_data="test_toggle")],
         [InlineKeyboardButton(text="🖥 انتخاب پنل تست", callback_data="test_set_panel"),
          InlineKeyboardButton(text="⏳ تنظیم تایم (ساعت)", callback_data="test_set_hours")],
-        [InlineKeyboardButton(text="📊 تنظیم حجم (گیگ)", callback_data="test_set_vol"),
-         InlineKeyboardButton(text="👥 تنظیم محدودیت یوزر", callback_data="test_set_ulimit")]
+        [InlineKeyboardButton(text="📊 تنظیم حجم (گیگ)", callback_data="test_set_vol")]
     ])
     await message.answer(text, reply_markup=kb)
 
@@ -563,7 +862,7 @@ async def save_test_panel(call: CallbackQuery):
 @dp.callback_query(F.data == "test_set_hours")
 async def ask_test_hours(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    await call.message.edit_text("مدت زمان تست را به <b>ساعت</b> وارد کنید (مثلاً <code>24</code> یا <code>0</code> برای نامحدود):")
+    await call.message.edit_text("مدت زمان تست را به <b>ساعت</b> وارد کنید (مثلاً <code>24</code>):")
     await state.set_state(AdminSettingsState.test_hours)
 
 @dp.message(AdminSettingsState.test_hours)
@@ -578,7 +877,7 @@ async def save_test_hours(message: Message, state: FSMContext):
 @dp.callback_query(F.data == "test_set_vol")
 async def ask_test_vol(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    await call.message.edit_text("حجم تست را به <b>گیگابایت</b> وارد کنید (مثلاً <code>2</code> یا <code>0</code> برای نامحدود):")
+    await call.message.edit_text("حجم تست را به <b>گیگابایت</b> وارد کنید (مثلاً <code>1</code>):")
     await state.set_state(AdminSettingsState.test_vol)
 
 @dp.message(AdminSettingsState.test_vol)
@@ -590,22 +889,6 @@ async def save_test_vol(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ حجم تست ذخیره شد.", reply_markup=admin_reply_menu())
 
-@dp.callback_query(F.data == "test_set_ulimit")
-async def ask_test_ulimit(call: CallbackQuery, state: FSMContext):
-    await call.answer()
-    await call.message.edit_text("محدودیت تعداد یوزر پنل تست را وارد کنید (مثلاً <code>2</code> یا <code>0</code> برای نامحدود):")
-    await state.set_state(AdminSettingsState.test_ulimit)
-
-@dp.message(AdminSettingsState.test_ulimit)
-async def save_test_ulimit(message: Message, state: FSMContext):
-    if not message.text.isdigit(): return
-    cfg = config.get_cfg()
-    cfg["TEST_USER_LIMIT"] = int(message.text)
-    config.save_cfg(cfg)
-    await state.clear()
-    await message.answer("✅ محدودیت یوزر تست ذخیره شد.", reply_markup=admin_reply_menu())
-
-# --- سایر بخش‌های پنل مدیریت ---
 @dp.message(F.text == "💳 تنظیمات مالی")
 async def fin_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
@@ -641,7 +924,7 @@ async def save_ref_bonus(message: Message, state: FSMContext):
 async def ch_settings(message: Message, state: FSMContext):
     if message.from_user.id not in config.get_cfg()["ADMINS"]: return
     cfg = config.get_cfg()
-    await message.answer(f"📢 کانال فعلی: <b>{cfg.get('CHANNEL_ID') or 'تنظیم نشده'}</b>\n\nیوزرنیم کانال را با @ وارد کنید (ربات باید ادمین کانال باشد). برای غیرفعال کردن عدد <code>0</code> بفرستید:")
+    await message.answer(f"📢 کانال فعلی: <b>{cfg.get('CHANNEL_ID') or 'تنظیم نشده'}</b>\n\nیوزرنیم کانال را با @ وارد کنید (برای غیرفعال کردن عدد <code>0</code> بفرستید):")
     await state.set_state(AdminSettingsState.channel_id)
 
 @dp.message(AdminSettingsState.channel_id)
@@ -685,9 +968,7 @@ async def admins_manage(message: Message):
     cfg = config.get_cfg()
     if message.from_user.id not in cfg["ADMINS"]: return
     txt = "👮‍♂️ <b>لیست ادمین‌های ربات:</b>\n\n" + "\n".join([f"🔹 <code>{a}</code>" for a in cfg["ADMINS"]])
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ افزودن ادمین جدید", callback_data="add_bot_admin")]
-    ])
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ افزودن ادمین جدید", callback_data="add_bot_admin")]])
     await message.answer(txt, reply_markup=kb)
 
 @dp.callback_query(F.data == "add_bot_admin")
@@ -789,7 +1070,6 @@ async def set_target_bal(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("✅ موجودی کاربر تغییر کرد.", reply_markup=admin_reply_menu())
 
-# --- منوی اصلی مشتریان (مطابق تصویر) ---
 @dp.message(F.text == "🛍 خرید پنل نمایندگی")
 async def buy_service(message: Message):
     if not await check_sub(message.from_user.id): return
@@ -908,7 +1188,8 @@ async def execute_panel_purchase(msg_obj, user_id, plan_id, custom_username, is_
             f"🔑 رمز عبور اختصاصی: <code>{res['password']}</code>\n"
             f"⏳ تایم: {fmt_val(plan[3], 'روز')} | 📊 حجم: {fmt_val(plan[4], 'گیگ')} | 👥 یوزر: {fmt_val(plan[5], 'کاربر')}"
         )
-        await db.execute("INSERT INTO orders (user_id, plan_id, details) VALUES (?, ?, ?)", (user_id, plan_id, order_details))
+        exp_ts = int(time.time()) + (int(plan[3]) * 86400) if int(plan[3]) > 0 else 0
+        await db.execute("INSERT INTO orders (user_id, plan_id, panel_id, admin_username, expire_ts, details) VALUES (?, ?, ?, ?, ?, ?)", (user_id, plan_id, plan[2], res["username"], exp_ts, order_details))
         await db.commit()
 
     await status_msg.edit_text(f"🎉 <b>پنل اختصاصی شما با موفقیت ساخته شد!</b>\n\n{order_details}\n\n💰 موجودی باقیمانده: {new_balance:,} تومان")
@@ -922,32 +1203,31 @@ async def get_test_panel(message: Message, state: FSMContext):
     if not await check_sub(message.from_user.id): return
     cfg = config.get_cfg()
     if not cfg.get("TEST_ENABLED") or cfg.get("TEST_PANEL_ID", 0) == 0:
-        await message.answer("⚠️ در حال حاضر بخش دریافت پنل تست غیرفعال است یا پنلی برای تست تنظیم نشده.")
+        await message.answer("⚠️ در حال حاضر بخش دریافت تست غیرفعال است یا پنلی برای تست تنظیم نشده.")
         return
 
     async with aiosqlite.connect(DB_NAME) as db:
         u = await (await db.execute("SELECT used_test FROM users WHERE user_id = ?", (message.from_user.id,))).fetchone()
     if u and u[0] == 1 and message.from_user.id not in cfg["ADMINS"]:
-        await message.answer("❌ شما قبلاً یک بار پنل تست رایگان خود را دریافت کرده‌اید.")
+        await message.answer("❌ شما قبلاً یک بار اشتراک تست رایگان خود را دریافت کرده‌اید.")
         return
 
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="✍️ وارد کردن نام کاربری دلخواه", callback_data="test_uname_custom")],
+        [InlineKeyboardButton(text="✍️ وارد کردن نام دلخواه", callback_data="test_uname_custom")],
         [InlineKeyboardButton(text="🎲 ساخت خودکار تست", callback_data="test_uname_auto")]
     ])
     await message.answer(
-        f"🧪 <b>مشخصات پنل تست رایگان:</b>\n"
+        f"🧪 <b>مشخصات اشتراک تست رایگان:</b>\n"
         f"⏳ تایم: {fmt_val(cfg.get('TEST_HOURS', 24), 'ساعت')}\n"
-        f"📊 حجم: {fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگابایت')}\n"
-        f"👥 محدودیت یوزر: {fmt_val(cfg.get('TEST_USER_LIMIT', 2), 'کاربر')}\n\n"
-        f"نحوه انتخاب نام کاربری را مشخص کنید:",
+        f"📊 حجم: {fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگابایت')}\n\n"
+        f"نحوه ساخت را انتخاب کنید:",
         reply_markup=kb
     )
 
 @dp.callback_query(F.data == "test_uname_custom")
 async def ask_test_custom_u(call: CallbackQuery, state: FSMContext):
     await call.answer()
-    await call.message.edit_text("✍️ نام کاربری دلخواه خود را به انگلیسی برای پنل تست وارد کنید:")
+    await call.message.edit_text("✍️ نام دلخواه خود را به انگلیسی برای اکانت تست وارد کنید:")
     await state.set_state(TestUserState.custom_username)
 
 @dp.message(TestUserState.custom_username)
@@ -972,16 +1252,16 @@ async def execute_test_creation(msg_obj, user_id, custom_username, is_edit=False
         await msg_obj.answer("❌ پنل تست در تنظیمات یافت نشد.")
         return
 
-    wait_txt = "⏳ <b>در حال ساخت پنل تست...</b>"
+    wait_txt = "⏳ <b>در حال ساخت لینک تست...</b>"
     smsg = await (msg_obj.edit_text(wait_txt) if is_edit else msg_obj.answer(wait_txt))
 
-    ok, res = await create_reseller_admin(
-        panel_type=panel[1], base_url=panel[2], sudo_user=panel[3], sudo_pass=panel[4],
+    ok, res = await create_test_sub_user(
+        base_url=panel[2], sudo_user=panel[3], sudo_pass=panel[4],
         hours=cfg.get("TEST_HOURS", 24), volume_gb=cfg.get("TEST_VOLUME_GB", 1),
-        user_limit=cfg.get("TEST_USER_LIMIT", 2), custom_username=custom_username
+        custom_username=custom_username
     )
     if not ok:
-        await smsg.edit_text(f"❌ خطا در ساخت تست:\n<code>{res}</code>")
+        await smsg.edit_text(f"❌ خطا در ساخت لینک تست:\n<code>{res}</code>")
         return
 
     async with aiosqlite.connect(DB_NAME) as db:
@@ -989,10 +1269,11 @@ async def execute_test_creation(msg_obj, user_id, custom_username, is_edit=False
         await db.commit()
 
     await smsg.edit_text(
-        f"✅ <b>پنل تست رایگان شما ساخته شد!</b>\n\n"
-        f"🌐 آدرس ورود: <code>{panel[2]}</code>\n"
-        f"👤 نام کاربری: <code>{res['username']}</code>\n"
-        f"🔑 رمز عبور: <code>{res['password']}</code>"
+        f"✅ <b>لینک اشتراک تست رایگان شما آماده شد!</b>\n\n"
+        f"👤 شناسه: <code>{res['username']}</code>\n"
+        f"⏳ اعتبار: {fmt_val(cfg.get('TEST_HOURS', 24), 'ساعت')} | 📊 حجم: {fmt_val(cfg.get('TEST_VOLUME_GB', 1), 'گیگ')}\n\n"
+        f"🔗 <b>لینک سابسکریپشن (برای کپی لمس کنید):</b>\n"
+        f"<code>{res['sub_url']}</code>"
     )
 
 @dp.message(F.text == "💸 شارژ حساب")
@@ -1080,14 +1361,202 @@ async def show_help(message: Message):
 @dp.message(F.text == "📊 مدیریت پنل")
 async def my_services(message: Message):
     async with aiosqlite.connect(DB_NAME) as db:
-        orders = await (await db.execute("SELECT id, details, created_at FROM orders WHERE user_id = ?", (message.from_user.id,))).fetchall()
+        orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (message.from_user.id,))).fetchall()
     if not orders:
-        await message.answer("📊 شما هنوز پنل نمایندگی خریداری نکرده‌اید.")
+        await message.answer("📊 شما هنوز پنل نمایندگی فعالی ندارید.")
         return
-    text = "📊 <b>لیست پنل‌های نمایندگی شما:</b>\n\n"
-    for o in orders:
-        text += f"🆔 کد سفارش: #{o[0]}\n{o[1]}\n📅 تاریخ فعال‌سازی: {o[2]}\n〰️〰️〰️〰️〰️\n"
-    await message.answer(text)
+    kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
+    await message.answer(
+        "🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n"
+        "👤 برای مشاهده اطلاعات و مدیریت، روی نام کاربری کلیک کنید:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
+    )
+
+@dp.callback_query(F.data == "back_orders_list")
+async def back_to_orders_list(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.answer()
+    async with aiosqlite.connect(DB_NAME) as db:
+        orders = await (await db.execute("SELECT id, admin_username FROM orders WHERE user_id = ? AND admin_username != ''", (call.from_user.id,))).fetchall()
+    if not orders:
+        await call.message.edit_text("📊 شما هیچ پنل فعالی ندارید.")
+        return
+    kb = [[InlineKeyboardButton(text=f"📦 {o[1]}", callback_data=f"view_ord_{o[0]}")] for o in orders]
+    await call.message.edit_text(
+        "🛍 <b>اشتراک‌های خریداری‌شده توسط شما</b>\n"
+        "👤 برای مشاهده اطلاعات و مدیریت، روی نام کاربری کلیک کنید:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
+    )
+
+@dp.callback_query(F.data.startswith("view_ord_"))
+async def view_single_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT id, details, created_at, expire_ts, is_expired, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+    if not o:
+        await call.message.edit_text("❌ این پنل یافت نشد.")
+        return
+    now_ts = int(time.time())
+    exp_ts = o[3] or 0
+    if exp_ts == 0:
+        rem_str = "نامحدود ♾"
+    elif o[4] == 1 or exp_ts <= now_ts:
+        rem_str = "🔴 منقضی شده"
+    else:
+        diff = exp_ts - now_ts
+        rem_str = f"🟢 {diff // 86400} روز و {(diff % 86400) // 3600} ساعت"
+
+    txt = (
+        f"🖥 <b>مدیریت پنل <code>{o[5]}</code></b>\n\n"
+        f"{o[1]}\n"
+        f"⏳ وضعیت زمان: <b>{rem_str}</b>\n"
+        f"📅 تاریخ ساخت: {o[2]}"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 تمدید زمان و حجم", callback_data=f"renew_ord_{oid}"),
+         InlineKeyboardButton(text="⚙️ تغییر پسورد", callback_data=f"chpass_ord_{oid}")],
+        [InlineKeyboardButton(text="🗑 حذف پنل", callback_data=f"del_ord_ask_{oid}"),
+         InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="back_orders_list")]
+    ])
+    await call.message.edit_text(txt, reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("chpass_ord_"))
+async def ask_new_panel_pass(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    await state.update_data(oid=oid)
+    await call.message.edit_text(
+        "🔑 <b>رمز عبور جدید</b> برای پنل را وارد کنید:\n"
+        "⚠️ <i>شرایط: حداقل ۱۲ کاراکتر شامل حروف انگلیسی، حداقل ۲ عدد و ۱ کاراکتر خاص (مثل @ یا #)</i>\n"
+        "مثال: <code>Pass@12345678</code>"
+    )
+    await state.set_state(ChangePassState.new_pass)
+
+@dp.message(ChangePassState.new_pass)
+async def save_new_panel_pass(message: Message, state: FSMContext):
+    new_p = message.text.strip()
+    if len(new_p) < 12:
+        await message.answer("❌ رمز عبور باید حداقل ۱۲ کاراکتر باشد! دوباره وارد کنید:")
+        return
+    data = await state.get_data()
+    oid = data["oid"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT panel_id, admin_username, details FROM orders WHERE id = ?", (oid,))).fetchone()
+        panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
+    ok, msg = await change_reseller_password(panel[0], panel[1], panel[2], o[1], new_p)
+    if not ok:
+        await message.answer(f"❌ {msg}")
+        return
+    lines = o[2].splitlines()
+    new_lines = [f"🔑 رمز عبور اختصاصی: <code>{new_p}</code>" if "رمز عبور" in ln else ln for ln in lines]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE orders SET details = ? WHERE id = ?", ("\n".join(new_lines), oid))
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ رمز عبور پنل <code>{o[1]}</code> با موفقیت به <code>{new_p}</code> تغییر یافت!")
+
+@dp.callback_query(F.data.startswith("del_ord_ask_"))
+async def confirm_del_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[3])
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ بله، حذف شود", callback_data=f"del_ord_yes_{oid}"),
+         InlineKeyboardButton(text="❌ انصراف", callback_data=f"view_ord_{oid}")]
+    ])
+    await call.message.edit_text("⚠️ آیا از حذف کامل این پنل مطمئن هستید؟ (این عملیات غیرقابل بازگشت است)", reply_markup=kb)
+
+@dp.callback_query(F.data.startswith("del_ord_yes_"))
+async def execute_del_order(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[3])
+    async with aiosqlite.connect(DB_NAME) as db:
+        o = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+        if o:
+            panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (o[0],))).fetchone()
+            if panel:
+                await disable_reseller_admin(panel[0], panel[1], panel[2], o[1])
+            await db.execute("DELETE FROM orders WHERE id = ?", (oid,))
+            await db.commit()
+    await call.message.edit_text("🗑 پنل با موفقیت حذف شد.")
+
+@dp.callback_query(F.data.startswith("renew_ord_"))
+async def choose_renew_plan(call: CallbackQuery):
+    await call.answer()
+    oid = int(call.data.split("_")[2])
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id, admin_username FROM orders WHERE id = ? AND user_id = ?", (oid, call.from_user.id))).fetchone()
+        if not ord_row:
+            return
+        rpacks = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM renew_packs WHERE panel_id = ?", (ord_row[0],))).fetchall()
+        plans = await (await db.execute("SELECT id, title, price, days, volume_gb, user_limit FROM plans WHERE panel_id = ?", (ord_row[0],))).fetchall()
+    if not rpacks and not plans:
+        await call.message.edit_text("❌ هیچ بسته تمدید یا پلنی برای این سرور ثبت نشده است.")
+        return
+    kb = []
+    for p in rpacks:
+        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
+        label = f"🔄 {p[1]} ({mode_tag}) | {p[2]:,} ت"
+        kb.append([InlineKeyboardButton(text=label, callback_data=f"dorenew_{oid}_rp_{p[0]}")])
+    for p in plans:
+        mode_tag = "یوزری نامحدود" if (p[4] == 0 and p[5] > 0) else ("حجمی" if (p[4] > 0 and p[5] == 0) else "ترکیبی")
+        label = f"📦 {p[1]} ({mode_tag}) | {p[2]:,} ت"
+        kb.append([InlineKeyboardButton(text=label, callback_data=f"dorenew_{oid}_pl_{p[0]}")])
+    kb.append([InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"view_ord_{oid}")])
+    await call.message.edit_text(
+        f"🔄 <b>تمدید حجم/زمان یا تبدیل نوع پنل <code>{ord_row[1]}</code></b>\n\n"
+        f"💡 <i>می‌توانید سرویس خود را به «حجمی» یا «یوزری نامحدود تایم‌دار» تبدیل کنید یا حجم اضافه بخرید:</i>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
+    )
+
+@dp.callback_query(F.data.startswith("dorenew_"))
+async def execute_renew_plan(call: CallbackQuery):
+    parts = call.data.split("_")
+    oid = int(parts[1])
+    src_type = parts[2] if len(parts) == 4 else "pl"
+    plan_id = int(parts[3] if len(parts) == 4 else parts[2])
+    tbl = "renew_packs" if src_type == "rp" else "plans"
+    user_id = call.from_user.id
+    async with aiosqlite.connect(DB_NAME) as db:
+        ord_row = await (await db.execute("SELECT panel_id, admin_username, expire_ts FROM orders WHERE id = ? AND user_id = ?", (oid, user_id))).fetchone()
+        plan = await (await db.execute(f"SELECT title, price, days, volume_gb, user_limit FROM {tbl} WHERE id = ?", (plan_id,))).fetchone()
+        user = await (await db.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,))).fetchone()
+        if not ord_row or not plan:
+            await call.answer("❌ اطلاعات یافت نشد!", show_alert=True)
+            return
+        panel = await (await db.execute("SELECT name, url, username, password FROM panels WHERE id = ?", (ord_row[0],))).fetchone()
+        if user[0] < plan[1]:
+            await call.answer("❌ موجودی کیف پول شما کافی نیست!", show_alert=True)
+            return
+
+        await call.answer()
+        await call.message.edit_text("⏳ <b>در حال تمدید و اعمال تغییرات روی پنل...</b>")
+
+        ok, res = await renew_reseller_admin(
+            base_url=panel[1], sudo_user=panel[2], sudo_pass=panel[3],
+            target_username=ord_row[1], add_days=plan[2], add_volume_gb=plan[3], add_user_limit=plan[4]
+        )
+        if not ok:
+            await call.message.edit_text(f"❌ <b>خطا در تمدید پنل:</b>\n<code>{res}</code>")
+            return
+
+        new_balance = user[0] - plan[1]
+        now_ts = int(time.time())
+        cur_exp = ord_row[2] or 0
+        new_exp_ts = 0 if int(plan[2]) == 0 else ((cur_exp if cur_exp > now_ts else now_ts) + (int(plan[2]) * 86400))
+
+        await db.execute("UPDATE users SET balance = ? WHERE user_id = ?", (new_balance, user_id))
+        await db.execute("UPDATE orders SET expire_ts = ?, is_expired = 0 WHERE id = ?", (new_exp_ts, oid))
+        await db.commit()
+
+    await call.message.edit_text(
+        f"✅ <b>پنل <code>{ord_row[1]}</code> با موفقیت تمدید/تبدیل شد!</b>\n\n"
+        f"📦 بسته: <b>{plan[0]}</b>\n"
+        f"⏳ زمان: {fmt_val(plan[2], 'روز')}\n"
+        f"📊 حجم: {fmt_val(plan[3], 'گیگ')}\n"
+        f"👥 یوزر: {fmt_val(plan[4], 'کاربر')}\n"
+        f"💰 موجودی باقیمانده: {new_balance:,} تومان"
+    )
 
 @dp.message(F.text == "👤 حساب کاربری")
 async def user_profile(message: Message):
@@ -1099,8 +1568,33 @@ async def user_profile(message: Message):
 async def support_info(message: Message):
     await message.answer(f"جهت ارتباط با پشتیبانی به آیدی زیر پیام دهید:\n{config.get_cfg().get('SUPPORT_ID', '@Support')}")
 
+async def expiry_watcher():
+    while True:
+        try:
+            now_ts = int(time.time())
+            async with aiosqlite.connect(DB_NAME) as db:
+                expired_rows = await (await db.execute(
+                    "SELECT id, user_id, panel_id, admin_username FROM orders WHERE expire_ts > 0 AND expire_ts <= ? AND is_expired = 0",
+                    (now_ts,)
+                )).fetchall()
+                for row in expired_rows:
+                    oid, uid, pid, adm_u = row
+                    panel = await (await db.execute("SELECT url, username, password FROM panels WHERE id = ?", (pid,))).fetchone()
+                    if panel and adm_u:
+                        await disable_reseller_admin(panel[0], panel[1], panel[2], adm_u)
+                    await db.execute("UPDATE orders SET is_expired = 1 WHERE id = ?", (oid,))
+                    await db.commit()
+                    try:
+                        await bot.send_message(uid, f"⚠️ <b>پایان اعتبار پنل!</b>\nمدت زمان پنل <code>{adm_u}</code> به پایان رسید و غیرفعال شد. جهت تمدید با پشتیبانی در ارتباط باشید.")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        await asyncio.sleep(600)
+
 async def main():
     await init_db()
+    asyncio.create_task(expiry_watcher())
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
@@ -1128,4 +1622,4 @@ EOF
 systemctl daemon-reload
 systemctl enable panel_shop_bot
 systemctl restart panel_shop_bot
-echo "🎉 ربات با منوهای جدید آپدیت و اجرا شد!"
+echo "🎉 ربات با تمام امکانات جدید آپدیت و اجرا شد!"
