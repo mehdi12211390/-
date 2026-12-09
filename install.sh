@@ -17,6 +17,10 @@ DEFAULT_CFG = {
     "CARD_HOLDER": "تنظیم نشده",
     "CARD_ACTIVE": True,
     "SUPPORT_ID": "@Support",
+    "SUPPORT_MODE": "ticket",
+    "SUPPORT_ACTIVE": True,
+    "SUPPORT_WELCOME_TEXT": "☎️ <b>پشتیبانی</b>\n\nپاسخ بیشتر پرسش‌ها را می‌توانید در بخش «سوالات متداول» پیدا کنید.\nاگر پاسخ سوال خود را نیافتید، از دکمه‌ی «ثبت تیکت» برای من پیام بگذارید.",
+    "TICKET_PROMPT_TEXT": "🎫 <b>ثبت تیکت</b>\n\n📝 پیام خود را بنویسید تا مستقیماً برای مدیریت ارسال شود.\nمی‌توانید پیام متنی، عکس، ویدیو، فایل یا ویس ارسال کنید.",
     "START_TEXT": "سلام و درود {name} عزیز 👋\nشما می‌توانید با خرید پنل خود یک نمایندگی فروش اختصاصی داشته باشید 🎭🎉\n\nهمین الان اشتراکتون رو با کف قیمت خریداری کنید",
     "HELP_TEXT": "🧩 <b>راهنمای استفاده از ربات:</b>\n\n1. ابتدا از بخش «💸 شارژ حساب» کیف پول خود را شارژ کنید.\n2. وارد بخش «🛍 خرید پنل نمایندگی» شوید و پلن دلخواه را انتخاب کنید.\n3. نام کاربری دلخواه خود را وارد کرده و آنی پنل اختصاصی را تحویل بگیرید.",
     "BUY_TEXT": "🛍 <b>لیست پلن‌های نمایندگی:</b>\nجهت مشاهده جزئیات و خرید روی پلن کلیک کنید:",
@@ -41,7 +45,7 @@ DEFAULT_CFG = {
     "BTN_PROFILE": "👤 حساب کاربری",
     "BTN_HELP": "🧩 راهنما",
     "BTN_REF": "👥 زیرمجموعه‌گیری",
-    "BTN_TEST": "🧪 دریافت پنل تست"
+    "BTN_TEST": "🧪 دریافت تست"
 }
 
 def load_or_setup_config():
@@ -137,6 +141,23 @@ async def init_db():
                 await db.execute(col_sql)
             except Exception:
                 pass
+        
+        try:
+            await db.execute("ALTER TABLE categories ADD COLUMN name TEXT")
+            await db.execute("UPDATE categories SET name = title WHERE name IS NULL")
+        except Exception:
+            pass
+
+        
+        for _sql in [
+            "ALTER TABLE discounts ADD COLUMN expires_at TEXT DEFAULT ''",
+            "ALTER TABLE discounts ADD COLUMN target_type TEXT DEFAULT 'all'"
+        ]:
+            try:
+                await db.execute(_sql)
+            except Exception:
+                pass
+
         await db.commit()
 EOF_DATABASE
 
@@ -549,7 +570,35 @@ from panel_api import (
 )
 
 logging.basicConfig(level=logging.INFO)
+
+# --- AUTO_DELETE_PREV_MSG ---
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware
+from aiogram.methods import SendMessage, SendPhoto, SendDocument, SendVideo, SendAnimation
+
+_LAST_BOT_MSG_ID = {}
+
+class _AutoDeletePrevMiddleware(BaseRequestMiddleware):
+    async def __call__(self, make_request, bot, method):
+        res = await make_request(bot, method)
+        try:
+            if isinstance(method, (SendMessage, SendPhoto, SendDocument, SendVideo, SendAnimation)):
+                chat_id = getattr(method, "chat_id", None)
+                new_mid = getattr(res, "message_id", None)
+                if chat_id and new_mid:
+                    prev_mid = _LAST_BOT_MSG_ID.get(chat_id)
+                    _LAST_BOT_MSG_ID[chat_id] = new_mid
+                    if prev_mid and prev_mid != new_mid:
+                        try:
+                            await bot.delete_message(chat_id=chat_id, message_id=prev_mid)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        return res
+# --- END_AUTO_DELETE_PREV_MSG ---
+
 bot = Bot(token=config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+bot.session.middleware(_AutoDeletePrevMiddleware())
 dp = Dispatcher()
 
 @dp.callback_query.outer_middleware()
@@ -606,35 +655,6 @@ def _styled_btn(text, callback_data=None, url=None, copy_text=None, color=None):
         kwargs.pop("style", None)
         return InlineKeyboardButton(**kwargs)
 
-
-def _styled_reply_btn(text, bkey=None, color=None):
-    kwargs = {"text": text}
-    eff_color = color
-    if eff_color is None and bkey:
-        try:
-            cfg = _safe_cfg()
-            st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
-            eff_color = st_map.get(bkey, cfg.get("GLOBAL_BTN_STYLE", "none"))
-        except Exception:
-            eff_color = "none"
-    try:
-        if ButtonStyle is not None and eff_color in ("red", "blue", "green"):
-            st_map = {
-                "red": getattr(ButtonStyle, "DANGER", None),
-                "blue": getattr(ButtonStyle, "PRIMARY", None),
-                "green": getattr(ButtonStyle, "SUCCESS", None),
-            }
-            st_val = st_map.get(eff_color)
-            if st_val is not None:
-                kwargs["style"] = st_val
-    except Exception:
-        pass
-    try:
-        return KeyboardButton(**kwargs)
-    except TypeError:
-        kwargs.pop("style", None)
-        return KeyboardButton(**kwargs)
-
 def nav_reply_menu():
     return ReplyKeyboardMarkup(
         keyboard=[
@@ -680,6 +700,9 @@ class AddDiscountState(StatesGroup):
     code = State()
     percent = State()
     max_uses = State()
+    days = State()
+    edit_uses = State()
+    edit_days = State()
 
 class ChangePassState(StatesGroup):
     new_pass = State()
@@ -829,44 +852,40 @@ def main_menu(user_id):
     cfg = config.get_cfg()
     modes = get_btn_modes()
     pairs = [
-        ("BTN_BUY", "🛍 خرید پنل نمایندگی", "BTN_MANAGE", "📊 مدیریت پنل"),
-        ("BTN_CHARGE", "💸 شارژ حساب", "BTN_TARIFF", "💰 تعرفه ها"),
-        ("BTN_SUPPORT", "☎️ پشتیبانی", "BTN_PROFILE", "👤 حساب کاربری"),
-        ("BTN_HELP", "🧩 راهنما", "BTN_REF", "👥 زیرمجموعه‌گیری"),
+        ("BTN_BUY", "خرید پنل نمایندگی 🛍", "BTN_MANAGE", "مدیریت پنل 🖥️"),
+        ("BTN_CHARGE", "شارژ حساب 💳", "BTN_TARIFF", "تعرفه ها 📊"),
+        ("BTN_SUPPORT", "پشتیبانی 💬", "BTN_PROFILE", "حساب کاربری 👤"),
+        ("BTN_HELP", "راهنما ❓", "BTN_REF", "زیرمجموعه‌گیری 👥")
     ]
     kb = []
     for k1, d1, k2, d2 in pairs:
         row = []
         if modes.get(k1, "reply") == "reply":
-            row.append(_styled_reply_btn(cfg.get(k1, d1), bkey=k1))
+            row.append(_mk_rbtn(cfg, k1, cfg.get(k1, d1)))
         if modes.get(k2, "reply") == "reply":
-            row.append(_styled_reply_btn(cfg.get(k2, d2), bkey=k2))
+            row.append(_mk_rbtn(cfg, k2, cfg.get(k2, d2)))
         if row:
             kb.append(row)
     if modes.get("BTN_TEST", "reply") == "reply":
-        kb.append([_styled_reply_btn(cfg.get("BTN_TEST", "🧪 دریافت پنل تست"), bkey="BTN_TEST")])
+        kb.append([_mk_rbtn(cfg, "BTN_TEST", cfg.get("BTN_TEST", "دریافت پنل تست 🎁"))])
     if user_id in cfg["ADMINS"]:
         kb.append([KeyboardButton(text="⚙️ مدیریت ربات")])
-    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
+    return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True, is_persistent=True)
 
 def main_inline_menu():
-    cfg = _safe_cfg()
-    st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
-    modes = _get_modes_fix()
+    cfg = config.get_cfg()
+    modes = get_btn_modes()
     rows = []
     cur_row = []
     for bkey, default_lbl in ALL_MENU_BTNS:
         if modes.get(bkey, "reply") == "inline":
-            bcol = st_map.get(bkey, cfg.get("GLOBAL_BTN_STYLE", "none"))
-            bcol = bcol if bcol in ("red", "blue", "green") else None
-            cur_row.append(_styled_btn(cfg.get(bkey, default_lbl), callback_data=f"m_inl_{bkey}", color=bcol))
+            cur_row.append(_mk_ibtn(cfg, bkey, cfg.get(bkey, default_lbl), f"m_inl_{bkey}"))
             if len(cur_row) == 2:
                 rows.append(cur_row)
                 cur_row = []
     if cur_row:
         rows.append(cur_row)
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-
 def admin_reply_menu():
     kb = [
         [KeyboardButton(text="🛡 تنظیمات سیستم"), KeyboardButton(text="🔎 جستجو کاربر")],
@@ -877,6 +896,7 @@ def admin_reply_menu():
         [KeyboardButton(text="📢 تنظیمات کانال"), KeyboardButton(text="📜 تنظیمات متن")],
         [KeyboardButton(text="📚 بخش راهنما"), KeyboardButton(text="📨 ارسال پیام")],
         [KeyboardButton(text="👮‍♂️ بخش ادمین‌ها")],
+        [KeyboardButton(text="🔄 آپدیت ربات")],
         [KeyboardButton(text="🏠 بازگشت به منوی اصلی")]
     ]
     return ReplyKeyboardMarkup(keyboard=kb, resize_keyboard=True)
@@ -979,6 +999,196 @@ async def build_smart_panel_card(oid: int, user_id: int):
     return txt, InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
 # ================= START & NAVIGATION =================
+
+
+
+# --- GITHUB_AUTO_UPDATE ---
+import os, re, hashlib, asyncio, subprocess
+
+BOT_VERSION = "1.0.0"
+_GH_URL_FILE = "/root/panel_shop_bot/.gh_url"
+_VER_FILE = "/root/panel_shop_bot/.gh_ver_hash"
+_NOTIFIED_HASH = set()
+
+def _get_gh_url():
+    if os.path.exists(_GH_URL_FILE):
+        u = open(_GH_URL_FILE, "r", encoding="utf-8").read().strip()
+        if u:
+            return u
+    return "https://raw.githubusercontent.com/mamad-panel/panel-shop-bot/main/install.sh"
+
+def _get_local_gh_hash():
+    if os.path.exists(_VER_FILE):
+        h = open(_VER_FILE, "r", encoding="utf-8").read().strip()
+        if h:
+            return h
+    if os.path.exists("/root/gh_sync/install.sh"):
+        raw = open("/root/gh_sync/install.sh", "rb").read()
+        h = hashlib.sha256(raw).hexdigest()[:12]
+        with open(_VER_FILE, "w", encoding="utf-8") as f:
+            f.write(h)
+        return h
+    return "local"
+
+def _extract_remote_ver(txt: str, fallback_hash: str):
+    m = re.search(r'BOT_VERSION\s*=\s*["\']([^"\']+)["\']', txt)
+    if m:
+        return f"v{m.group(1)} ({fallback_hash})"
+    return f"v{BOT_VERSION} ({fallback_hash})"
+
+async def _fetch_remote_install_sh():
+    import aiohttp
+    url = _get_gh_url()
+    timeout = aiohttp.ClientTimeout(total=3)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as sess:
+            async with sess.get(url) as resp:
+                if resp.status == 200:
+                    txt = await resp.text()
+                    h = hashlib.sha256(txt.encode("utf-8")).hexdigest()[:12]
+                    ver_lbl = _extract_remote_ver(txt, h)
+                    return txt, h, ver_lbl, None
+                return None, None, None, f"خطای HTTP {resp.status} از سرور مرکزی"
+    except Exception as e:
+        return None, None, None, f"عدم اتصال به گیتهاب ({type(e).__name__})"
+
+async def _perform_github_update():
+    txt, h, ver_lbl, err = await _fetch_remote_install_sh()
+    if not txt or "EOF_BOT" not in txt:
+        return False, f"❌ دریافت فایل آپدیت ناموفق بود: {err or 'فرمت فایل install.sh معتبر نیست'}"
+    os.makedirs("/root/gh_sync", exist_ok=True)
+    with open("/root/gh_sync/install.sh", "w", encoding="utf-8") as f:
+        f.write(txt)
+    os.chmod("/root/gh_sync/install.sh", 0o755)
+
+    for marker, fname in [("EOF_DATABASE", "database.py"), ("EOF_PANEL_API", "panel_api.py"), ("EOF_BOT", "bot.py")]:
+        m = re.search(rf'cat << "{marker}" > {re.escape(fname)}\n(.*?)\n{marker}', txt, flags=re.DOTALL)
+        if m:
+            with open(f"/root/panel_shop_bot/{fname}", "w", encoding="utf-8") as f:
+                f.write(m.group(1).strip() + "\n")
+
+    with open(_VER_FILE, "w", encoding="utf-8") as f:
+        f.write(h)
+    return True, ver_lbl
+
+async def _get_admin_version_banner():
+    local_h = _get_local_gh_hash()
+    local_ver = f"v{BOT_VERSION} ({local_h})"
+    txt, remote_h, remote_ver, err = await _fetch_remote_install_sh()
+    if err or not remote_h:
+        return (
+            f"📌 <b>نسخه فعلی ربات:</b> <code>{local_ver}</code>\n"
+            f"🌐 <b>وضعیت سرور آپدیت:</b> ⚠️ در حال حاضر در دسترس نیست",
+            False,
+            local_ver,
+            None
+        )
+    if local_h == remote_h:
+        return (
+            f"📌 <b>نسخه فعلی ربات:</b> <code>{local_ver}</code>\n"
+            f"✅ <b>وضعیت:</b> ربات روی آخرین نسخه است.",
+            False,
+            local_ver,
+            remote_ver
+        )
+    return (
+        f"📌 <b>نسخه فعلی ربات:</b> <code>{local_ver}</code>\n"
+        f"🆕 <b>نسخه جدید منتشر شده:</b> <code>{remote_ver}</code>\n"
+        f"🚨 <b>هشدار: آپدیت جدید موجود است! لطفاً ربات را آپدیت کنید.</b>",
+        True,
+        local_ver,
+        remote_ver
+    )
+
+@dp.message(F.text.contains("مدیریت ربات"))
+async def admin_panel_with_ver(message: Message):
+    cfg = config.get_cfg()
+    if message.from_user.id not in cfg["ADMINS"]:
+        return
+    local_h = _get_local_gh_hash()
+    local_ver = f"v{BOT_VERSION} ({local_h})"
+    rem_cache = globals().get("_CACHED_REMOTE_VER")
+    if rem_cache and rem_cache != local_ver:
+        status_line = f"🆕 <b>نسخه جدید منتشر شده:</b> <code>{rem_cache}</code>\n🚨 <b>هشدار: آپدیت جدید موجود است!</b>"
+    else:
+        status_line = "✅ <b>وضعیت:</b> ربات روی آخرین نسخه ثبت‌شده است."
+
+    txt = (
+        f"🏛 <b>پنل مدیریت ربات فروش نمایندگی شما</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"📌 <b>نسخه فعلی ربات:</b> <code>{local_ver}</code>\n"
+        f"{status_line}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👇 از دکمه‌های زیر بخش مورد نظر را انتخاب کنید:"
+    )
+    await message.answer(txt, reply_markup=admin_reply_menu(), parse_mode="HTML")
+
+@dp.message(F.text == "🔄 آپدیت ربات")
+async def check_bot_update_btn(message: Message):
+    cfg = config.get_cfg()
+    if message.from_user.id not in cfg["ADMINS"]:
+        return
+    banner, has_update, local_ver, remote_ver = await _get_admin_version_banner()
+    if has_update:
+        rows = [[InlineKeyboardButton(text="⬇️ نصب و آپدیت به نسخه جدید", callback_data="do_gh_update_now")]]
+    else:
+        rows = [[InlineKeyboardButton(text="🔄 بررسی مجدد و همگام‌سازی", callback_data="do_gh_update_now")]]
+
+    txt = (
+        f"🛠 <b>وضعیت نسخه و به‌روزرسانی ربات</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"{banner}"
+    )
+    await message.answer(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+
+@dp.callback_query(F.data == "do_gh_update_now")
+async def execute_gh_update_cb(call: CallbackQuery):
+    cfg = config.get_cfg()
+    if call.from_user.id not in cfg["ADMINS"]:
+        await call.answer("دسترسی ندارید", show_alert=True)
+        return
+    await call.answer("در حال دریافت آپدیت...")
+    await call.message.edit_text("⏳ در حال دریافت فایل‌ها از سرور مرکزی و به‌روزرسانی ربات...")
+    ok, info = await _perform_github_update()
+    if not ok:
+        await call.message.edit_text(info)
+        return
+    await call.message.edit_text(
+        f"✅ <b>آپدیت با موفقیت انجام شد!</b>\n🆔 نسخه جدید: <code>{info}</code>\n🔄 ربات تا ۳ ثانیه دیگر مجدداً راه‌اندازی می‌شود...",
+        parse_mode="HTML"
+    )
+    subprocess.Popen(["bash", "-c", "sleep 2 && systemctl restart panel_shop_bot"])
+
+async def _github_update_watcher(bot_inst):
+    await asyncio.sleep(10)
+    while True:
+        try:
+            txt, remote_h, remote_ver, err = await _fetch_remote_install_sh()
+            local_h = _get_local_gh_hash()
+            if not err and remote_ver:
+                globals()['_CACHED_REMOTE_VER'] = remote_ver
+            if not err and remote_h and local_h and remote_h != local_h and remote_h not in _NOTIFIED_HASH:
+                _NOTIFIED_HASH.add(remote_h)
+                cfg = config.get_cfg()
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="⬇️ آپدیت کن", callback_data="do_gh_update_now")]
+                ])
+                msg_txt = (
+                    f"🚨 <b>هشدار آپدیت جدید ربات!</b>\n\n"
+                    f"📌 نسخه فعلی ربات: <code>v{BOT_VERSION} ({local_h})</code>\n"
+                    f"🆕 نسخه جدید گیتهاب: <code>{remote_ver}</code>\n\n"
+                    f"👇 برای به‌روزرسانی سریع روی دکمه زیر بزنید:"
+                )
+                for adm in cfg.get("ADMINS", []):
+                    try:
+                        await bot_inst.send_message(adm, msg_txt, reply_markup=kb, parse_mode="HTML")
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        await asyncio.sleep(600)
+# --- END_GITHUB_AUTO_UPDATE ---
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message, command: CommandObject, state: FSMContext):
     await state.clear()
@@ -1696,54 +1906,257 @@ async def save_xvol_min(message: Message, state: FSMContext):
         reply_markup=admin_reply_menu()
     )
 
+from datetime import datetime, timedelta
+
+DISC_TARGETS = {
+    "all": "همه بخش‌ها (پنل و شارژ)",
+    "panel": "فقط خرید پنل",
+    "charge": "فقط شارژ کیف پول",
+    "extra_gb": "فقط خرید حجم اضافه"
+}
+
+def _is_disc_expired(max_uses, used_count, expires_at):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    exp_time = bool(expires_at and str(expires_at).strip() and str(expires_at).strip() <= now_str)
+    exp_uses = (int(max_uses or 0) > 0 and int(used_count or 0) >= int(max_uses or 0))
+    return exp_time or exp_uses
+
+async def _cleanup_expired_discounts(db):
+    # اطمینان از وجود ستون‌ها بدون حذف کدهای منقضی تا وضعیتشان در پنل نمایش داده شود
+    try:
+        await db.execute("ALTER TABLE discounts ADD COLUMN expires_at TEXT DEFAULT ''")
+    except Exception:
+        pass
+    try:
+        await db.execute("ALTER TABLE discounts ADD COLUMN target_type TEXT DEFAULT 'panel'")
+    except Exception:
+        pass
+    await db.commit()
+
 @dp.callback_query(F.data == "shop_discounts")
 async def shop_discounts_sub(call: CallbackQuery):
     await call.answer()
     async with aiosqlite.connect(DB_NAME) as db:
-        rows = await (await db.execute("SELECT code, percent, max_uses, used_count FROM discounts")).fetchall()
-    txt = "🎁 <b>کدهای تخفیف فعال:</b>\n\n"
+        await _cleanup_expired_discounts(db)
+        rows = await (await db.execute(
+            "SELECT code, percent, max_uses, used_count, expires_at FROM discounts"
+        )).fetchall()
+
+    txt = "🎟 <b>مدیریت کدهای تخفیف:</b>\n\n"
     btns = [[InlineKeyboardButton(text="➕ ساخت کد تخفیف جدید", callback_data="add_disc_code")]]
-    for r in rows:
-        txt += f"🔹 <code>{r[0]}</code> | <b>{r[1]}%</b> تخفیف ({r[3]}/{r[2]} استفاده)\n"
-        btns.append([InlineKeyboardButton(text=f"❌ حذف کد {r[0]}", callback_data=f"deldisc_{r[0]}")])
-    btns.append([InlineKeyboardButton(text="🔙 بازگشت به فروشگاه", callback_data="back_shop_hub")])
-    await call.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=btns))
 
-@dp.callback_query(F.data == "add_disc_code")
-async def ask_disc_code(call: CallbackQuery, state: FSMContext):
-    await call.answer()
-    await call.message.edit_text("نام کد تخفیف را به انگلیسی وارد کنید (مثلاً: <code>OFF20</code>):")
-    await state.set_state(AddDiscountState.code)
+    if not rows:
+        txt += "<i>در حال حاضر هیچ کد تخفیفی ثبت نشده است.</i>"
+    else:
+        for r in rows:
+            c_code, pct, max_u, used_c, exp_at = r
+            expired = _is_disc_expired(max_u, used_c, exp_at)
+            st_badge = "🔴 منقضی" if expired else "🟢 فعال"
+            exp_txt = exp_at if (exp_at and str(exp_at).strip()) else "دائمی"
+            txt += f"• <code>{c_code}</code> | <b>{pct}%</b> ({used_c}/{max_u}) | {exp_txt} | {st_badge}\n"
+            btns.append([
+                InlineKeyboardButton(
+                    text=f"مدیریت کد {c_code} ({st_badge})",
+                    callback_data=f"mgdisc_{c_code}"
+                )
+            ])
 
-@dp.message(AddDiscountState.code)
-async def get_disc_code(message: Message, state: FSMContext):
-    await state.update_data(code=message.text.strip().upper())
-    await message.answer("درصد تخفیف را وارد کنید (عدد بین 1 تا 100):")
-    await state.set_state(AddDiscountState.percent)
+    btns.append([InlineKeyboardButton(text="🔙 بازگشت به فروشگاه", callback_data="admin_shop_menu")])
+    await call.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=btns), parse_mode="HTML")
 
-@dp.message(AddDiscountState.percent)
-async def get_disc_pct(message: Message, state: FSMContext):
-    if not message.text.isdigit(): return
-    await state.update_data(pct=int(message.text))
-    await message.answer("حداکثر تعداد دفعات مجاز استفاده را وارد کنید (مثلاً <code>50</code>):")
-    await state.set_state(AddDiscountState.max_uses)
-
-@dp.message(AddDiscountState.max_uses)
-async def save_disc_code(message: Message, state: FSMContext):
-    if not message.text.isdigit(): return
-    data = await state.get_data()
+async def _render_disc_detail(target, code_str: str, is_edit: bool = True):
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("INSERT OR REPLACE INTO discounts (code, percent, max_uses, used_count) VALUES (?, ?, ?, 0)", (data["code"], data["pct"], int(message.text)))
+        await _cleanup_expired_discounts(db)
+        row = await (await db.execute(
+            "SELECT code, percent, max_uses, used_count, expires_at, target_type FROM discounts WHERE code = ?",
+            (code_str,)
+        )).fetchone()
+
+    if not row:
+        txt = "❌ این کد تخفیف یافت نشد."
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="shop_discounts")]
+        ])
+        if is_edit:
+            await target.message.edit_text(txt, reply_markup=kb)
+        else:
+            await target.answer(txt, reply_markup=kb)
+        return
+
+    c_code, pct, max_u, used_c, exp_at, t_type = row
+    expired = _is_disc_expired(max_u, used_c, exp_at)
+    st_badge = "🔴 منقضی شده" if expired else "🟢 فعال"
+    rem_u = max(0, int(max_u) - int(used_c))
+    exp_txt = exp_at if (exp_at and str(exp_at).strip()) else "دائمی (بدون محدودیت)"
+    t_txt = DISC_TARGETS.get(t_type or "panel", "فقط خرید پنل")
+
+    txt = (
+        f"🎟 <b>مدیریت کد تخفیف:</b> <code>{c_code}</code>\n"
+        f"📊 <b>وضعیت فعلی:</b> {st_badge}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 <b>درصد تخفیف:</b> {pct}٪\n"
+        f"🔢 <b>محدودیت استفاده:</b> {max_u} بار\n"
+        f"✅ <b>تعداد استفاده‌شده:</b> {used_c} بار\n"
+        f"⏳ <b>تعداد باقی‌مانده:</b> {rem_u} بار\n"
+        f"📅 <b>تاریخ انقضا:</b> <code>{exp_txt}</code>\n"
+        f"🎯 <b>قابل استفاده برای:</b> {t_txt}\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👇 گزینه مورد نظر را انتخاب کنید:"
+    )
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🔢 محدودیت استفاده", callback_data=f"edisc_uses_{c_code}"),
+            InlineKeyboardButton(text="⏳ تنظیم مدت زمان", callback_data=f"edisc_days_{c_code}")
+        ],
+        [
+            InlineKeyboardButton(text="🎯 مورد استفاده", callback_data=f"edisc_tgt_{c_code}"),
+            InlineKeyboardButton(text="🗑 حذف کد تخفیف", callback_data=f"deldisc_{c_code}")
+        ],
+        [
+            InlineKeyboardButton(text="🔙 بازگشت به لیست", callback_data="shop_discounts")
+        ]
+    ])
+
+    if is_edit:
+        await target.message.edit_text(txt, reply_markup=kb, parse_mode="HTML")
+    else:
+        await target.answer(txt, reply_markup=kb, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("mgdisc_"))
+async def manage_disc_code(call: CallbackQuery):
+    await call.answer()
+    code_str = call.data.split("_", 1)[1]
+    await _render_disc_detail(call, code_str, is_edit=True)
+
+@dp.callback_query(F.data.startswith("edisc_uses_"))
+async def edit_disc_uses_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    code_str = call.data.split("_", 2)[2]
+    await state.update_data(edit_code=code_str)
+    await state.set_state(AddDiscountState.edit_uses)
+    await call.message.answer(f"🔢 حداکثر تعداد دفعات مجاز جدید برای کد <code>{code_str}</code> را وارد کنید:", parse_mode="HTML")
+
+@dp.message(AddDiscountState.edit_uses)
+async def edit_disc_uses_save(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip().isdigit():
+        await message.answer("⚠️ لطفاً فقط عدد وارد کنید:")
+        return
+    val = int(message.text.strip())
+    data = await state.get_data()
+    code_str = data["edit_code"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE discounts SET max_uses = ? WHERE code = ?", (val, code_str))
         await db.commit()
     await state.clear()
-    await message.answer(f"✅ کد تخفیف <code>{data['code']}</code> با {data['pct']}% تخفیف ساخته شد.", reply_markup=admin_reply_menu())
+    await message.answer("✅ محدودیت استفاده به‌روزرسانی شد.")
+    await _render_disc_detail(message, code_str, is_edit=False)
+
+@dp.callback_query(F.data.startswith("edisc_days_"))
+async def edit_disc_days_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    code_str = call.data.split("_", 2)[2]
+    await state.update_data(edit_code=code_str)
+    await state.set_state(AddDiscountState.edit_days)
+    await call.message.answer(f"⏳ تعداد روز اعتبار جدید از همین لحظه برای کد <code>{code_str}</code> را وارد کنید (0 برای دائمی):", parse_mode="HTML")
+
+@dp.message(AddDiscountState.edit_days)
+async def edit_disc_days_save(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip().isdigit():
+        await message.answer("⚠️ لطفاً فقط عدد وارد کنید:")
+        return
+    days_val = int(message.text.strip())
+    exp_str = (datetime.now() + timedelta(days=days_val)).strftime("%Y-%m-%d %H:%M") if days_val > 0 else ""
+    data = await state.get_data()
+    code_str = data["edit_code"]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE discounts SET expires_at = ? WHERE code = ?", (exp_str, code_str))
+        await db.commit()
+    await state.clear()
+    await message.answer("✅ مدت زمان اعتبار به‌روزرسانی شد.")
+    await _render_disc_detail(message, code_str, is_edit=False)
+
+@dp.callback_query(F.data.startswith("edisc_tgt_"))
+async def edit_disc_target_menu(call: CallbackQuery):
+    await call.answer()
+    code_str = call.data.split("_", 2)[2]
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛍 فقط خرید پنل", callback_data=f"setdtgt_{code_str}_panel")],
+        [InlineKeyboardButton(text="💳 فقط شارژ کیف پول", callback_data=f"setdtgt_{code_str}_charge")],
+        [InlineKeyboardButton(text="🌟 همه بخش‌ها (پنل و شارژ)", callback_data=f"setdtgt_{code_str}_all")],
+        [InlineKeyboardButton(text="🔙 بازگشت", callback_data=f"mgdisc_{code_str}")]
+    ])
+    await call.message.edit_text(f"🎯 بخش قابل استفاده برای کد <code>{code_str}</code> را انتخاب کنید:", reply_markup=kb, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("setdtgt_"))
+async def set_disc_target_save(call: CallbackQuery):
+    parts = call.data.split("_")
+    code_str = parts[1]
+    tgt = parts[2]
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE discounts SET target_type = ? WHERE code = ?", (tgt, code_str))
+        await db.commit()
+    await call.answer("✅ بخش مورد استفاده ذخیره شد.")
+    await _render_disc_detail(call, code_str, is_edit=True)
+
+@dp.callback_query(F.data == "add_disc_code")
+async def add_disc_start(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    await state.set_state(AddDiscountState.code)
+    await call.message.answer("🎟 نام کد تخفیف را به انگلیسی وارد کنید (مثلاً: OFF20):")
+
+@dp.message(AddDiscountState.code)
+async def add_disc_code_step(message: Message, state: FSMContext):
+    if not message.text:
+        return
+    await state.update_data(code=message.text.strip().upper())
+    await state.set_state(AddDiscountState.percent)
+    await message.answer("💰 درصد تخفیف را وارد کنید (1 تا 100):")
+
+@dp.message(AddDiscountState.percent)
+async def add_disc_pct_step(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip().isdigit():
+        await message.answer("⚠️ لطفاً عدد بین 1 تا 100 وارد کنید:")
+        return
+    await state.update_data(pct=int(message.text.strip()))
+    await state.set_state(AddDiscountState.max_uses)
+    await message.answer("🔢 حداکثر تعداد دفعات مجاز استفاده را وارد کنید:")
+
+@dp.message(AddDiscountState.max_uses)
+async def add_disc_uses_step(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip().isdigit():
+        await message.answer("⚠️ لطفاً یک عدد صحیح وارد کنید:")
+        return
+    await state.update_data(max_uses=int(message.text.strip()))
+    await state.set_state(AddDiscountState.days)
+    await message.answer("⏳ تعداد روز اعتبار کد تخفیف را وارد کنید (0 برای دائمی):")
+
+@dp.message(AddDiscountState.days)
+async def save_disc_code(message: Message, state: FSMContext):
+    if not message.text or not message.text.strip().isdigit():
+        await message.answer("⚠️ لطفاً فقط عدد روز را وارد کنید:")
+        return
+    days_val = int(message.text.strip())
+    exp_str = (datetime.now() + timedelta(days=days_val)).strftime("%Y-%m-%d %H:%M") if days_val > 0 else ""
+    data = await state.get_data()
+    async with aiosqlite.connect(DB_NAME) as db:
+        await _cleanup_expired_discounts(db)
+        await db.execute(
+            "INSERT OR REPLACE INTO discounts (code, percent, max_uses, used_count, expires_at, target_type) VALUES (?, ?, ?, 0, ?, 'panel')",
+            (data["code"], data["pct"], data["max_uses"], exp_str)
+        )
+        await db.commit()
+    await state.clear()
+    await message.answer(f"✅ کد تخفیف <code>{data['code']}</code> ساخته شد.", reply_markup=admin_reply_menu(), parse_mode="HTML")
+    await _render_disc_detail(message, data["code"], is_edit=False)
 
 @dp.callback_query(F.data.startswith("deldisc_"))
 async def del_disc_code(call: CallbackQuery):
+    code_str = call.data.split("_", 1)[1]
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("DELETE FROM discounts WHERE code = ?", (call.data.split("_")[1],))
+        await db.execute("DELETE FROM discounts WHERE code = ?", (code_str,))
         await db.commit()
-    await call.answer("✅ کد تخفیف حذف شد.")
+    await call.answer("🗑 کد تخفیف حذف شد.")
     await shop_discounts_sub(call)
 
 # ================= OTHER ADMIN SECTIONS =================
@@ -2248,71 +2661,6 @@ async def cbtn_apply_3style(call: CallbackQuery, state: FSMContext):
     set_single_btn_style(bkey, col_val)
     await call.answer(f"✅ استایل {BTN_STYLE_LABELS.get(col_val, col_val)} ثبت شد.")
     await btn_color_picker_hub(call)
-
-@dp.callback_query(F.data.in_({"ebtn_color_hub", "ebtn_mode_hub", "ebtn_back_set", "ebtn_mall_reply", "ebtn_mall_inline"}) | F.data.startswith("ebtn_call_") | F.data.startswith("ebtn_csel_") | F.data.startswith("ebtn_cset_") | F.data.startswith("ebtn_mtog_"))
-async def _ebtn_color_mode_router(call: CallbackQuery):
-    d = call.data or ""
-    cfg = _safe_cfg()
-    st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
-    modes = _get_modes_fix()
-
-    if d == "ebtn_back_set":
-        await call.answer()
-        await call.message.edit_text("⚙️ <b>تنظیمات دکمه‌های منوی مشتری</b>", reply_markup=_btn_set_kb_fix())
-        return
-    if d == "ebtn_color_hub":
-        await call.answer()
-        await _render_color_hub(call)
-        return
-    if d.startswith("ebtn_csel_"):
-        bkey = d.split("ebtn_csel_")[1]
-        cur_t = cfg.get(bkey, bkey)
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_styled_btn("🔴 قرمز", callback_data=f"ebtn_cset_{bkey}_red", color="red"),
-             _styled_btn("🔵 آبی", callback_data=f"ebtn_cset_{bkey}_blue", color="blue")],
-            [_styled_btn("🟢 سبز", callback_data=f"ebtn_cset_{bkey}_green", color="green"),
-             InlineKeyboardButton(text="⚪️ عادی", callback_data=f"ebtn_cset_{bkey}_none")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="ebtn_color_hub")]
-        ])
-        await call.answer()
-        await call.message.edit_text(f"🎨 انتخاب رنگ برای <b>{cur_t}</b>:", reply_markup=kb)
-        return
-    if d.startswith("ebtn_cset_"):
-        bkey, cval = d[len("ebtn_cset_"):].rsplit("_", 1)
-        st_map[bkey] = cval
-        cfg["BTN_COLOR_STYLES"] = st_map
-        _safe_save(cfg)
-        await call.answer("✅ رنگ دکمه ذخیره شد.")
-        await _render_color_hub(call)
-        return
-    if d.startswith("ebtn_call_"):
-        cval = d.split("ebtn_call_")[1]
-        cfg["GLOBAL_BTN_STYLE"] = cval
-        for k, _ in _MENU_BTNS_FIXED:
-            st_map[k] = cval
-        cfg["BTN_COLOR_STYLES"] = st_map
-        _safe_save(cfg)
-        await call.answer("✅ رنگ همه دکمه‌ها تغییر کرد.", show_alert=True)
-        await _render_color_hub(call)
-        return
-    if d == "ebtn_mode_hub":
-        await call.answer()
-        await _render_mode_hub(call)
-        return
-    if d.startswith("ebtn_mtog_"):
-        bkey = d.split("ebtn_mtog_")[1]
-        nxt = "inline" if modes.get(bkey) == "reply" else "reply"
-        _set_mode_fix(bkey, nxt)
-        await call.answer("💠 شیشه‌ای شد" if nxt == "inline" else "⌨️ کیبورد شد")
-        await _render_mode_hub(call)
-        return
-    if d in ("ebtn_mall_reply", "ebtn_mall_inline"):
-        mval = "inline" if d == "ebtn_mall_inline" else "reply"
-        for k, _ in _MENU_BTNS_FIXED:
-            _set_mode_fix(k, mval)
-        await call.answer("✅ حالت همه دکمه‌ها تغییر کرد.", show_alert=True)
-        await _render_mode_hub(call)
-        return
 
 @dp.callback_query(F.data.startswith("ebtn_"))
 async def ask_btn_new_name(call: CallbackQuery, state: FSMContext):
@@ -3213,12 +3561,19 @@ async def check_buyer_disc(message: Message, state: FSMContext):
     data = await state.get_data()
     plan_id = data["plan_id"]
     async with aiosqlite.connect(DB_NAME) as db:
-        d = await (await db.execute("SELECT percent, max_uses, used_count FROM discounts WHERE code = ?", (code,))).fetchone()
-        if not d or d[2] >= d[1]:
-            await message.answer("❌ کد تخفیف نامعتبر یا منقضی شده است.")
+        await _cleanup_expired_discounts(db)
+        d = await (await db.execute("SELECT percent, max_uses, used_count, expires_at, target_type FROM discounts WHERE code = ?", (code,))).fetchone()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+        is_exp = bool(d and d[3] and str(d[3]).strip() and str(d[3]).strip() <= now_str)
+        is_wrong = bool(d and d[4] not in (None, "", "all", "panel"))
+        if not d or int(d[2]) >= int(d[1]) or is_exp or is_wrong:
+            if d and (int(d[2]) >= int(d[1]) or is_exp):
+                await db.execute("DELETE FROM discounts WHERE code = ?", (code,))
+                await db.commit()
+            await message.answer("❌ کد تخفیف نامعتبر، منقضی شده یا مخصوص این بخش نیست.")
             await state.clear()
             return
-        await db.execute("UPDATE discounts SET used_count = used_count + 1 WHERE code = ?", (code,))
+        await db.execute("DELETE FROM discounts WHERE code = ?", (code,)) if int(d[2]) + 1 >= int(d[1]) else await db.execute("UPDATE discounts SET used_count = used_count + 1 WHERE code = ?", (code,))
         await db.commit()
     await state.clear()
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -3681,21 +4036,106 @@ async def expiry_watcher():
         await asyncio.sleep(300)
 
 
+@dp.callback_query(F.data == "fx_btn_color_hub")
+async def _direct_open_color_hub(call: CallbackQuery):
+    try:
+        cfg = _safe_cfg()
+        gcol = _get_gcol_fix()
+        st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
+        g_lbl = {"green": "🟢 کلاً سبز", "blue": "🔵 کلاً آبی", "red": "🔴 کلاً قرمز"}.get(gcol, "⚪️ عادی")
+        rows = [
+            [_styled_btn("🟢 کلاً سبز", callback_data="fx_call_green", color="green"),
+             _styled_btn("🔵 کلاً آبی", callback_data="fx_call_blue", color="blue")],
+            [_styled_btn("🔴 کلاً قرمز", callback_data="fx_call_red", color="red"),
+             InlineKeyboardButton(text="⚪️ حالت عادی", callback_data="fx_call_none")]
+        ]
+        for k, lbl in _MENU_BTNS_FIXED:
+            t = cfg.get(k, lbl)
+            c = st_map.get(k, gcol)
+            ico = {"red": "🔴", "blue": "🔵", "green": "🟢"}.get(c, "⚪️")
+            rows.append([InlineKeyboardButton(text=f"{ico} {t}", callback_data=f"fx_csel_{k}")])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="fx_back_btn_set")])
+        await call.answer()
+        await call.message.edit_text(
+            f"🎨 <b>تنظیم رنگ دکمه‌ها (ButtonStyle)</b>\nحالت فعلی: <b>{g_lbl}</b>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+        )
+    except Exception as e:
+        await call.answer(f"ERR: {str(e)[:120]}", show_alert=True)
+
+@dp.callback_query(F.data == "fx_btn_mode_hub")
+async def _direct_open_mode_hub(call: CallbackQuery):
+    try:
+        cfg = _safe_cfg()
+        modes = _get_modes_fix()
+        rows = []
+        for k, lbl in _MENU_BTNS_FIXED:
+            t = cfg.get(k, lbl)
+            m_ico = "💠 شیشه‌ای" if modes.get(k) == "inline" else "⌨️ کیبورد"
+            rows.append([InlineKeyboardButton(text=f"{t} ← {m_ico}", callback_data=f"fx_mtog_{k}")])
+        rows.append([
+            InlineKeyboardButton(text="⌨️ همه کیبورد", callback_data="fx_mall_reply"),
+            InlineKeyboardButton(text="💠 همه شیشه‌ای", callback_data="fx_mall_inline")
+        ])
+        rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="fx_back_btn_set")])
+        await call.answer()
+        await call.message.edit_text(
+            "🎛 <b>تنظیم نوع دکمه‌ها (کیبورد متنی / شیشه‌ای):</b>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
+        )
+    except Exception as e:
+        await call.answer(f"ERR: {str(e)[:120]}", show_alert=True)
+
+
+
 
 
 async def main():
     await init_db()
     await _ensure_categories_migrated()
     asyncio.create_task(expiry_watcher())
+
+
+    asyncio.create_task(_github_update_watcher(bot))
     await dp.start_polling(bot)
 
 
 
 
-
-
-
 # --- BTN_COLOR_MODE_FIX ---
+_STYLE_MAP = {
+    "red": "danger",
+    "danger": "danger",
+    "blue": "primary",
+    "primary": "primary",
+    "green": "success",
+    "success": "success",
+}
+
+def _get_btn_style(cfg, bkey):
+    st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
+    col = st_map.get(bkey) or cfg.get("GLOBAL_BTN_STYLE") or "none"
+    return _STYLE_MAP.get(col)
+
+def _mk_rbtn(cfg, bkey, label):
+    st = _get_btn_style(cfg, bkey)
+    if st:
+        try:
+            return KeyboardButton(text=label, style=st)
+        except Exception:
+            pass
+    return KeyboardButton(text=label)
+
+def _mk_ibtn(cfg, bkey, label, cb):
+    st = _get_btn_style(cfg, bkey)
+    if st:
+        try:
+            return InlineKeyboardButton(text=label, callback_data=cb, style=st)
+        except Exception:
+            pass
+    return InlineKeyboardButton(text=label, callback_data=cb)
+
+
 _MENU_BTNS_FIXED = [
     ("BTN_BUY", "🛍 خرید پنل نمایندگی"),
     ("BTN_MANAGE", "📊 مدیریت پنل"),
@@ -3720,16 +4160,18 @@ def _safe_save(c):
         config.save_cfg(c)
     except Exception:
         pass
-    try:
-        import json, os
-        for fn in ("config.json", "bot_config.json", "settings.json"):
-            fp = os.path.join("/root/panel_shop_bot", fn)
-            if os.path.exists(fp):
-                with open(fp, "w", encoding="utf-8") as jf:
-                    json.dump(c, jf, ensure_ascii=False, indent=2)
-                break
-    except Exception:
-        pass
+
+def _get_gcol_fix():
+    return _safe_cfg().get("GLOBAL_BTN_STYLE", "none")
+
+def _set_gcol_fix(col_val):
+    cfg = _safe_cfg()
+    cfg["GLOBAL_BTN_STYLE"] = col_val if col_val in ("red", "blue", "green", "none") else "none"
+    st = dict(cfg.get("BTN_COLOR_STYLES") or {})
+    for k, _ in _MENU_BTNS_FIXED:
+        st[k] = cfg["GLOBAL_BTN_STYLE"]
+    cfg["BTN_COLOR_STYLES"] = st
+    _safe_save(cfg)
 
 def _get_modes_fix():
     cfg = _safe_cfg()
@@ -3757,29 +4199,29 @@ def _btn_set_kb_fix():
         [InlineKeyboardButton(text=f"7. {cfg.get('BTN_HELP', '🧩 راهنما')}", callback_data="ebtn_BTN_HELP"),
          InlineKeyboardButton(text=f"8. {cfg.get('BTN_REF', '👥 زیرمجموعه‌گیری')}", callback_data="ebtn_BTN_REF")],
         [InlineKeyboardButton(text=f"9. {cfg.get('BTN_TEST', '🧪 دریافت پنل تست')}", callback_data="ebtn_BTN_TEST")],
-        [InlineKeyboardButton(text="🎨 رنگ / نشانگر دکمه‌ها", callback_data="ebtn_color_hub"),
-         InlineKeyboardButton(text="🎛 نوع دکمه‌ها (متنی / شیشه‌ای)", callback_data="ebtn_mode_hub")]
+        [InlineKeyboardButton(text="🎨 رنگ / نشانگر دکمه‌ها", callback_data="fx_btn_color_hub"),
+         InlineKeyboardButton(text="🎛 نوع دکمه‌ها (متنی / شیشه‌ای)", callback_data="fx_btn_mode_hub")]
     ])
 
 async def _render_color_hub(call: CallbackQuery):
     cfg = _safe_cfg()
+    gcol = _get_gcol_fix()
     st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
-    rows = []
+    g_lbl = {"green": "🟢 کلاً سبز", "blue": "🔵 کلاً آبی", "red": "🔴 کلاً قرمز"}.get(gcol, "⚪️ عادی")
+    rows = [
+        [_styled_btn("🟢 کلاً سبز", callback_data="fx_call_green", color="green"),
+         _styled_btn("🔵 کلاً آبی", callback_data="fx_call_blue", color="blue")],
+        [_styled_btn("🔴 کلاً قرمز", callback_data="fx_call_red", color="red"),
+         InlineKeyboardButton(text="⚪️ حالت عادی", callback_data="fx_call_none")]
+    ]
     for k, lbl in _MENU_BTNS_FIXED:
         t = cfg.get(k, lbl)
-        c = st_map.get(k, "none")
+        c = st_map.get(k, gcol)
         ico = {"red": "🔴", "blue": "🔵", "green": "🟢"}.get(c, "⚪️")
-        btn_col = c if c in ("red", "blue", "green") else None
-        rows.append([_styled_btn(f"{ico} {t}", callback_data=f"ebtn_csel_{k}", color=btn_col)])
-    rows.append([
-        _styled_btn("🟢 همه سبز", callback_data="ebtn_call_green", color="green"),
-        _styled_btn("🔵 همه آبی", callback_data="ebtn_call_blue", color="blue"),
-        _styled_btn("🔴 همه قرمز", callback_data="ebtn_call_red", color="red")
-    ])
-    rows.append([InlineKeyboardButton(text="⚪️ حالت عادی همه", callback_data="ebtn_call_none")])
-    rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="ebtn_back_set")])
+        rows.append([InlineKeyboardButton(text=f"{ico} {t}", callback_data=f"fx_csel_{k}")])
+    rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="fx_back_btn_set")])
     await call.message.edit_text(
-        "🎨 <b>رنگ‌دهی دکمه‌ها (ButtonStyle)</b>\n\nروی هر دکمه‌ای که می‌خواهی رنگی شود بزن تا رنگش را انتخاب کنی:",
+        f"🎨 <b>تنظیم رنگ دکمه‌ها (ButtonStyle)</b>\nحالت فعلی: <b>{g_lbl}</b>",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
     )
 
@@ -3790,12 +4232,12 @@ async def _render_mode_hub(call: CallbackQuery):
     for k, lbl in _MENU_BTNS_FIXED:
         t = cfg.get(k, lbl)
         m_ico = "💠 شیشه‌ای" if modes.get(k) == "inline" else "⌨️ کیبورد"
-        rows.append([InlineKeyboardButton(text=f"{t} ← {m_ico}", callback_data=f"ebtn_mtog_{k}")])
+        rows.append([InlineKeyboardButton(text=f"{t} ← {m_ico}", callback_data=f"fx_mtog_{k}")])
     rows.append([
-        InlineKeyboardButton(text="⌨️ همه کیبورد", callback_data="ebtn_mall_reply"),
-        InlineKeyboardButton(text="💠 همه شیشه‌ای", callback_data="ebtn_mall_inline")
+        InlineKeyboardButton(text="⌨️ همه کیبورد", callback_data="fx_mall_reply"),
+        InlineKeyboardButton(text="💠 همه شیشه‌ای", callback_data="fx_mall_inline")
     ])
-    rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="ebtn_back_set")])
+    rows.append([InlineKeyboardButton(text="🔙 بازگشت به تنظیمات دکمه‌ها", callback_data="fx_back_btn_set")])
     await call.message.edit_text(
         "🎛 <b>تنظیم نوع دکمه‌ها (کیبورد متنی / شیشه‌ای):</b>",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows)
@@ -3808,106 +4250,66 @@ async def _fx_all_cb_handler(call: CallbackQuery):
     st_map = dict(cfg.get("BTN_COLOR_STYLES") or {})
     modes = _get_modes_fix()
 
-    if d == "ebtn_back_set":
+    if d == "fx_back_btn_set":
         await call.answer()
         await call.message.edit_text("⚙️ <b>تنظیمات دکمه‌های منوی مشتری</b>", reply_markup=_btn_set_kb_fix())
         return
-
-    if d == "ebtn_color_hub":
+    if d == "fx_btn_color_hub":
         await call.answer()
         await _render_color_hub(call)
         return
-
-    if d.startswith("ebtn_csel_"):
-        bkey = d.split("ebtn_csel_")[1]
+    if d.startswith("fx_call_"):
+        cval = d.split("fx_call_")[1]
+        _set_gcol_fix(cval)
+        txt_map = {
+            "green": "🟢 همه دکمه‌ها کلاً سبز شدند!",
+            "blue": "🔵 همه دکمه‌ها کلاً آبی شدند!",
+            "red": "🔴 همه دکمه‌ها کلاً قرمز شدند!",
+            "none": "⚪️ همه دکمه‌ها به حالت عادی برگشتند."
+        }
+        await call.answer(txt_map.get(cval, "انجام شد"), show_alert=True)
+        await _render_color_hub(call)
+        return
+    if d.startswith("fx_csel_"):
+        bkey = d.split("fx_csel_")[1]
         cur_t = cfg.get(bkey, bkey)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_styled_btn("🔴 قرمز (Danger)", callback_data=f"ebtn_cset_{bkey}_red", color="red"),
-             _styled_btn("🔵 آبی (Primary)", callback_data=f"ebtn_cset_{bkey}_blue", color="blue")],
-            [_styled_btn("🟢 سبز (Success)", callback_data=f"ebtn_cset_{bkey}_green", color="green"),
-             InlineKeyboardButton(text="⚪️ بدون رنگ", callback_data=f"ebtn_cset_{bkey}_none")],
-            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="ebtn_color_hub")]
+            [_styled_btn("🔴 قرمز", callback_data=f"fx_cset_{bkey}_red", color="red"),
+             _styled_btn("🔵 آبی", callback_data=f"fx_cset_{bkey}_blue", color="blue")],
+            [_styled_btn("🟢 سبز", callback_data=f"fx_cset_{bkey}_green", color="green"),
+             InlineKeyboardButton(text="⚪️ عادی", callback_data=f"fx_cset_{bkey}_none")],
+            [InlineKeyboardButton(text="🔙 بازگشت", callback_data="fx_btn_color_hub")]
         ])
         await call.answer()
-        await call.message.edit_text(f"🎨 انتخاب رنگ برای دکمه <b>{cur_t}</b>:", reply_markup=kb)
+        await call.message.edit_text(f"🎨 انتخاب رنگ برای <b>{cur_t}</b>:", reply_markup=kb)
         return
-
-    if d.startswith("ebtn_cset_"):
-        bkey, cval = d[len("ebtn_cset_"):].rsplit("_", 1)
+    if d.startswith("fx_cset_"):
+        _, _, bkey, cval = d.split("_", 3)
         st_map[bkey] = cval
         cfg["BTN_COLOR_STYLES"] = st_map
         _safe_save(cfg)
-        await call.answer("✅ رنگ دکمه ذخیره شد.")
+        await call.answer("✅ رنگ دکمه ثبت شد.")
         await _render_color_hub(call)
         return
-
-    if d.startswith("ebtn_call_"):
-        cval = d.split("ebtn_call_")[1]
-        cfg["GLOBAL_BTN_STYLE"] = cval
-        for k, _ in _MENU_BTNS_FIXED:
-            st_map[k] = cval
-        cfg["BTN_COLOR_STYLES"] = st_map
-        _safe_save(cfg)
-        await call.answer("✅ رنگ همه دکمه‌ها بروزرسانی شد.", show_alert=True)
-        await _render_color_hub(call)
-        return
-
-    if d == "ebtn_mode_hub":
+    if d == "fx_btn_mode_hub":
         await call.answer()
         await _render_mode_hub(call)
         return
-
-    if d.startswith("ebtn_mtog_"):
-        bkey = d.split("ebtn_mtog_")[1]
+    if d.startswith("fx_mtog_"):
+        bkey = d.split("fx_mtog_")[1]
         nxt = "inline" if modes.get(bkey) == "reply" else "reply"
         _set_mode_fix(bkey, nxt)
         await call.answer("💠 شیشه‌ای شد" if nxt == "inline" else "⌨️ کیبورد شد")
         await _render_mode_hub(call)
         return
-
-    if d in ("ebtn_mall_reply", "ebtn_mall_inline"):
-        mval = "inline" if d == "ebtn_mall_inline" else "reply"
+    if d in ("fx_mall_reply", "fx_mall_inline"):
+        mval = "inline" if d == "fx_mall_inline" else "reply"
         for k, _ in _MENU_BTNS_FIXED:
             _set_mode_fix(k, mval)
-        await call.answer("✅ حالت همه دکمه‌ها تغییر کرد.", show_alert=True)
+        await call.answer("✅ همه دکمه‌ها بروزرسانی شدند.", show_alert=True)
         await _render_mode_hub(call)
         return
 # --- END_BTN_COLOR_MODE_FIX ---
-
-
-# --- FINAL_FX_SOLO_FIX ---
-@dp.callback_query(F.data == "ebtn_color_hub")
-async def _solo_open_color(call: CallbackQuery):
-    await call.answer()
-    await _render_color_hub(call)
-
-@dp.callback_query(F.data == "ebtn_mode_hub")
-async def _solo_open_mode(call: CallbackQuery):
-    await call.answer()
-    await _render_mode_hub(call)
-
-@dp.callback_query(F.data == "ebtn_back_set")
-async def _solo_back_set(call: CallbackQuery):
-    await call.answer()
-    await call.message.edit_text("⚙️ <b>تنظیمات دکمه‌های منوی مشتری</b>", reply_markup=_btn_set_kb_fix())
-# --- END_FINAL_FX_SOLO_FIX ---
-
-
-
-@dp.callback_query(F.data == "btn_color_picker_hub")
-async def _bridge_color_hub(call: CallbackQuery):
-    await call.answer()
-    await _render_color_hub(call)
-
-@dp.callback_query(F.data == "btn_mode_picker_hub")
-async def _bridge_mode_hub(call: CallbackQuery):
-    await call.answer()
-    await _render_mode_hub(call)
-
-@dp.callback_query(F.data == "back_btn_settings")
-async def _bridge_back_set(call: CallbackQuery):
-    await call.answer()
-    await call.message.edit_text("⚙️ <b>تنظیمات دکمه‌های منوی مشتری</b>", reply_markup=_build_btn_settings_kb())
 
 
 if __name__ == "__main__":
@@ -3935,4 +4337,4 @@ EOF_SERVICE
 systemctl daemon-reload
 systemctl enable panel_shop_bot
 systemctl restart panel_shop_bot
-echo "🎉 ربات با تمام امکانات پیشرفته آپدیت و اجرا شد!"
+echo "DONE"
